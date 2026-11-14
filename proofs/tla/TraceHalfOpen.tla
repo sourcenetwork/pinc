@@ -68,10 +68,11 @@ Bare(s) == [s EXCEPT !.dl = NoDl, !.life = 0]
 HalfCapOf(max, room) == IF Half(room) < max THEN Half(room) ELSE max
 
 \* the decisions of one call, in the order the endpoint recorded them, from the state before it: st = [e, ok, adm],
-\* adm the last admission <<admitted, resume>> (<<>> once a session took it); a step is <<code, a, b, c, d, f>>: 0 an
+\* adm the last admission <<admitted, exempt>> (<<>> once a session took it); a step is <<code, a, b, c, d, f>>: 0 an
 \* admission <<0, admitted, count, resume, room, owed>> (admitted 1 made a session, 0 was refused, 2 was answered with a
-\* reject without a session, 3 was dropped; Ev.n sessions held the datagram's id), 1 a session made in slot a (b = 1 for a
-\* dial), 2 established, 3 expired, 4 freed
+\* reject without a session, 3 was dropped; resume 1 a ticket that opens, 2 a retry token that opens, either exempting
+\* it from the cap; Ev.n sessions held the datagram's id), 1 a session made in slot a (b = 1 for a dial), 2
+\* established, 3 expired, 4 freed
 RECURSIVE Fold(_, _, _)
 Fold(st, steps, k) ==
     IF k > Len(steps) THEN st
@@ -79,11 +80,11 @@ Fold(st, steps, k) ==
              x == st.e
              j == s[2]
              nxt == CASE s[1] = 0 ->
-                          [e |-> x, adm |-> <<s[2], s[4]>>,
+                          [e |-> x, adm |-> <<s[2], IF s[4] > 0 THEN 1 ELSE 0>>,
                            ok |-> /\ st.ok /\ Ev.op = "dgram" /\ First(Ev.kind) /\ s[3] = x.count
                                   /\ Room(Ev.n, p.holders)
                                   /\ (s[4] = 1 => Ev.kind = 6)
-                                  /\ s[2] \in 0..3
+                                  /\ s[2] \in 0..3 /\ s[4] \in 0..2
                                   \* a first packet answered with a reject or dropped, without a session, is a short
                                   \* Initial or a Hello of the floor's size or more that finds room to be decided on, no
                                   \* resumption, and not one the test sent as a genuine dialer does while no session
@@ -92,7 +93,7 @@ Fold(st, steps, k) ==
                                                   /\ Ev.len >= Floor(Ev.kind, p.full, p.short, p.hello)
                                                   /\ (Ev.genuine = 0 \/ Ev.n > 0))
                                   /\ (s[2] < 2 => (s[2] = 1) = (s[6] < s[5]
-                                          /\ Admit(x.count, Ev.kind, Ev.len, s[4] = 1, HalfCapOf(p.max, s[5]),
+                                          /\ Admit(x.count, Ev.kind, Ev.len, s[4] > 0, HalfCapOf(p.max, s[5]),
                                                    p.full, p.short, p.hello)))]
                       [] s[1] = 1 /\ s[3] = 1 ->
                           [e |-> Dial(x, j, Ev.now, p.life), adm |-> st.adm,

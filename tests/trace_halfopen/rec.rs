@@ -360,7 +360,11 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         };
         let [code, admitted, c, resume, room, owed] = steps[0];
         assert_eq!((code, c as usize), (0, count0), "the decision did not use the count");
-        assert!(resume == 0 || kind == 6, "a resumption that is no Hello");
+        // resume: 1 a ticket that opens, 2 a retry token that opens; either exempts the flight from the cap
+        assert!(
+            resume <= 2 && (resume != 1 || kind == 6),
+            "a resumption that is no Hello"
+        );
         if let Some(e) = self.expect_resume.take() {
             assert_eq!(resume == 1, e, "the ticket did not decide as expected");
         }
@@ -391,7 +395,7 @@ impl<const K: usize, const D: usize> Rec<K, D> {
             self.seen.dropped_first += u32::from(admitted == 3);
             return;
         }
-        let want = len >= f && open && (resume == 1 || count0 < cap);
+        let want = len >= f && open && (resume != 0 || count0 < cap);
         assert_eq!(admitted == 1, want, "the admission differs from the rule");
         if admitted == 0 {
             assert!(steps.len() == 1 && !changed, "a refused first flight changed the table");

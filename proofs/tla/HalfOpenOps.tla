@@ -35,8 +35,9 @@ Floor(kind, full, short, hello) == CASE kind = 1 -> full [] kind = 2 -> short []
 \* this node does not hold, a Hello whose ticket does not open or whose message does not parse): the endpoint answers
 \* it without a session, and it takes no half-open slot
 Forged(kind) == kind \in {2, 6}
-\* admitted: the datagram meets the floor, and fewer than max sessions are counted unless the Hello's ticket opens
-\* (resume: the Hello is whole in its first packet, names a registered protocol and an unused ticket that opens)
+\* admitted: the datagram meets the floor, and fewer than max sessions are counted unless the flight is exempt
+\* (resume: the Hello is whole in its first packet, names a registered protocol and an unused ticket that opens; or a
+\* retry token that opens for the flight's address and id comes in front of it, retry.rs)
 Admit(count, kind, len, resume, max, full, short, hello) ==
     len >= Floor(kind, full, short, hello) /\ (resume \/ count < max)
 \* half of r, rounded up (without the sum r + 1, which a room of 2^31 - 1 would overflow)
@@ -45,8 +46,12 @@ Half(r) == (r \div 2) + (r % 2)
 \* own, goes to the admission above only while the id has fewer than maxh holders (MAX_CANDIDATES); else it is dropped
 \* and counted (holders_refused). Nothing an arrival does frees a session: the flight gets a session beside the holders.
 Room(held, maxh) == held < maxh
+\* a first flight the cap refused although it met its floor and its id had room for it: the retry ring takes a retry
+\* while it has room (rq entries); nothing else is kept. A flight the holder limit refused gets none (offer drops it).
+Offer(ring, rq) == IF ring < rq THEN ring + 1 ELSE ring
 
-\* accept: the slot becomes an unauthenticated session made now, counted unless it resumes, living the base life
+\* accept: the slot becomes an unauthenticated session made now, counted unless it is exempt (a ticket or a token),
+\* living the base life
 Make(e, j, now, resume, life) ==
     [slots |-> [e.slots EXCEPT ![j] = [use |-> TRUE, created |-> now, unauth |-> TRUE,
                                        counted |-> ~resume, life |-> life, dl |-> NoDl]],

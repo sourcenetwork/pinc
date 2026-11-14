@@ -13,7 +13,9 @@
 //! that dialed together are synchronised by the doubling of the handshake timeout, so one room admits one of them per
 //! retry instant and the fifth is admitted only by a second dial) and 16 seeded random ones. The test asserts, without the model: the sessions the endpoint
 //! owes equal the live slots marked owed after every step; a `Reserved` answer always finds a place; a first flight is
-//! refused in every scripted run; every dialer that is not cut off gets its `Incoming`; and `Gone` and `Unreserved`
+//! refused in every scripted run with a room of fewer than five places (with five, the dialers the half-open cap
+//! refuses come back at once behind their retry tokens, and the room may hold every one that reaches the hub); every
+//! dialer that is not cut off gets its `Incoming`; and `Gone` and `Unreserved`
 //! each occur in the scripted runs. The trace is written to the directory in `PINC_TRACE_DIR` when it is set;
 //! otherwise nothing is written.
 #![allow(
@@ -285,8 +287,10 @@ fn scripted(out: &mut String, tot: &mut Totals, qcap: usize) {
         }
     }
     let ns = net.nodes[hub].ep.node_stats();
+    // With five places the flights the cap refuses come back at once behind their retry tokens, uncounted, and the room
+    // may hold all of them: only a smaller room is sure to refuse one.
     assert!(
-        ns.backlog_refused > 0 || qcap >= 6,
+        ns.backlog_refused > 0 || qcap >= 5,
         "no first flight was refused with a room of {qcap}"
     );
     for (i, &m) in members.iter().enumerate() {

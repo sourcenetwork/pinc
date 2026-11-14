@@ -101,20 +101,45 @@
 (* keep out a peer that resumes. HalfOpen_half checks it at three slots,   *)
 (* a cap of two and a queue of two; BUG_HALF is the rule before, the whole *)
 (* room, and HalfOpen_flood breaks ResumeOpen with it.                     *)
-(* Lean counterpart: proofs/lean/Pinc/CoreHalfOpen*.lean, and              *)
-(* proofs/lean/Pinc/CoreBacklog*.lean for the room.                        *)
+(* A first flight the cap refuses gets a retry token (retry.rs): tok is    *)
+(* the token in front of a flight, none, one that opens for its address    *)
+(* and id, or a forged, stale or misplaced one (TOKS: the tokens a flight  *)
+(* may carry, {"none"} in the configs before the tokens, which then check  *)
+(* what they did), and ring the retries waiting to be sent, at most RQ.    *)
+(* Checked as well:                                                        *)
+(*  - a session made by a resumption or behind a retry token is not        *)
+(*    counted; only a Hello whose ticket opens or a flight behind a token  *)
+(*    that opens passes a full cap, a forged token does not (TokenRight,   *)
+(*    ResumeRight);                                                        *)
+(*  - a flight the cap refused, past the room and the floor, and whose id  *)
+(*    had room for another holder, is answered with a retry only while the *)
+(*    ring has room, so at most RQ wait to be sent, and the retry changes  *)
+(*    no session (RingBound, RefusedRight).                                *)
+(* HalfOpen_retry checks Inv with a ring of one, one id and every token.   *)
+(* BUG_TOKEN_COUNTED counts a session behind a token: admitted past the    *)
+(* full cap it raises the count over it (HalfOpen_tokencount breaks        *)
+(* Capped). BUG_ANY_TOKEN lets a forged token pass the cap                 *)
+(* (HalfOpen_anytoken breaks TokenRight). BUG_RING queues a retry with the *)
+(* ring full (HalfOpen_ring breaks RingBound). HalfOpen_tokreach is a      *)
+(* reachability witness: a flight behind a token makes a session at the    *)
+(* cap. A session behind a token is exempt from the half of the room too   *)
+(* (HalfRight reads the exemption), bounded by the room alone.             *)
+(* Lean counterpart: proofs/lean/Pinc/CoreHalfOpen*.lean,                  *)
+(* proofs/lean/Pinc/CoreBacklog*.lean for the room, and                    *)
+(* proofs/lean/Pinc/CoreRetry*.lean for the ring and the token.            *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS K, MAX, LIFE, HOLD, FULL, SHORT, HELLO, TMAX, LENS, IDS, MAXH, BUG_LE, BUG_GE, SUPERSEDE,
-          QCAP, BUG_ROOM, BUG_EST, BUG_GONE, BUG_SUB, BUG_HALF, BUG_HOLD, BUG_REJ, BUG_LATE
+          QCAP, BUG_ROOM, BUG_EST, BUG_GONE, BUG_SUB, BUG_HALF, BUG_HOLD, BUG_REJ, BUG_LATE,
+          RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING
 VARIABLES e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
-          halfok, resok, rejok, genok, rs
-\* the history flags of the half rule and of the rejected first packets, and the slots whose session a rejected packet
-\* made: only Arrive changes them
-hk == <<halfok, resok, rejok, genok, rs>>
-bk == <<ow, pend, q, gone, busy, heldok, roomref, halfok, resok, rejok, genok, rs>>
+          halfok, resok, rejok, genok, rs, ring, tokened, tokatcap
+\* the history flags of the half rule, of the rejected first packets and of the tokens, the slots whose session a
+\* rejected packet made, and the retries waiting: only Arrive changes them (and Send the retries)
+hk == <<halfok, resok, rejok, genok, rs, ring, tokened, tokatcap>>
+bk == <<ow, pend, q, gone, busy, heldok, roomref, halfok, resok, rejok, genok, rs, ring, tokened, tokatcap>>
 vars == <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
-          halfok, resok, rejok, genok, rs>>
+          halfok, resok, rejok, genok, rs, ring, tokened, tokatcap>>
 
 INSTANCE HalfOpenOps
 
@@ -130,6 +155,7 @@ Init == /\ e = [slots |-> Table0(K), count |-> 0] /\ ids = [j \in Slots |-> 0] /
         /\ refused = TRUE /\ left = TRUE /\ timed = TRUE /\ resumed = TRUE /\ atcap = FALSE /\ kept = TRUE
         /\ ow = {} /\ pend = {} /\ q = 0 /\ gone = 0 /\ busy = FALSE /\ heldok = TRUE /\ roomref = FALSE
         /\ halfok = TRUE /\ resok = TRUE /\ rejok = TRUE /\ genok = TRUE /\ rs = {}
+        /\ ring = 0 /\ tokened = TRUE /\ tokatcap = FALSE
 
 \* rx.rs unrouted: the counted sessions may hold at most half of the room, rounded up, and never more than MAX (under
 \* BUG_HALF, the rule before, the whole room: MAX alone bounds them)
@@ -163,36 +189,49 @@ EndOwed(x, R) == /\ ow' = ow \ R /\ pend' = pend \ R
 \* no session holds; an id held by more than one session took no first flight. With no room left to accept (Open) the
 \* flight is refused before the admission, after its type and floor are read. rej: the responder would only reject the
 \* flight or not answer it (a short Initial or a Hello, not a resumption): the endpoint answers it without a session
-\* and it never reaches the admission; under BUG_REJ it does, as the endpoint's admission did before
+\* and it never reaches the admission; under BUG_REJ it does, as the endpoint's admission did before. tok: the retry
+\* token in front of the flight, read only after the screening, for a first message a ticket does not exempt
 Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOLEAN, alpn \in BOOLEAN,
-             fail \in BOOLEAN, rej \in BOOLEAN, x \in IDS : \E d \in {t + 1, t + LIFE + 1} :
+             fail \in BOOLEAN, rej \in BOOLEAN, x \in IDS, tok \in TOKS : \E d \in {t + 1, t + LIFE + 1} :
     /\ resume => (kind = 6 /\ alpn)
     /\ rej => (Forged(kind) /\ ~resume)
+    \* elsewhere a token changes nothing
+    /\ (resume \/ rej \/ ~First(kind)) => tok = "none"
     /\ LET gone0 == IF SUPERSEDE /\ ~stalled /\ First(kind) /\ Cardinality(Holders(x)) = 1 THEN Holders(x) ELSE {}
            e0 == IF gone0 = {} THEN e ELSE Release(e, MinOf(gone0))
            ids0 == [k \in Slots |-> IF k \in gone0 THEN 0 ELSE ids[k]]
            held == Cardinality(Holders(x) \ gone0)
            room == ~stalled /\ First(kind) /\ Open
-           adm == /\ room
-                  /\ BUG_REJ \/ ~rej
-                  /\ IF SUPERSEDE THEN held = 0 ELSE RoomM(held)
-                  /\ AdmitM(e0.count, kind, len, resume)
+           \* rx.rs: a token is looked at only for a flight that met its floor and no ticket exempts
+           token == ~resume /\ len >= Floor(kind, FULL, SHORT, HELLO)
+                    /\ (IF BUG_ANY_TOKEN THEN tok # "none" ELSE tok = "valid")
+           exempt == resume \/ token
+           through == /\ room
+                      /\ BUG_REJ \/ ~rej
+                      /\ IF SUPERSEDE THEN held = 0 ELSE RoomM(held)
+           adm == through /\ AdmitM(e0.count, kind, len, exempt)
+           \* refused by the cap alone, past the room and the floor: a retry is offered
+           capped == through /\ len >= Floor(kind, FULL, SHORT, HELLO) /\ ~adm
            free == {k \in Slots : ~e0.slots[k].use}
            made == adm /\ alpn /\ ~fail /\ free # {}
            j == MinOf(free)
-       IN /\ e' = IF made THEN Settle(Make(e0, j, t, resume, LIFE), j, d) ELSE e0
+       IN /\ e' = IF made THEN Settle(Make(e0, j, t, IF BUG_TOKEN_COUNTED THEN resume ELSE exempt, LIFE), j, d)
+                  ELSE e0
           /\ ids' = IF made THEN [ids0 EXCEPT ![j] = x] ELSE ids0
           /\ refused' = (refused /\ (made \/ e' = e))
-          /\ resumed' = (resumed /\ (made => e'.slots[j].counted = ~resume)
-                                 /\ (adm /\ e0.count >= MAX => resume))
+          /\ resumed' = (resumed /\ (made => e'.slots[j].counted = ~exempt)
+                                 /\ (adm /\ e0.count >= MAX => exempt))
+          /\ tokened' = (tokened /\ (adm /\ e0.count >= HalfCap => resume \/ tok = "valid"))
+          /\ tokatcap' = (tokatcap \/ (made /\ token /\ e0.count = MAX))
+          /\ ring' = IF capped THEN (IF BUG_RING THEN ring + 1 ELSE Offer(ring, RQ)) ELSE ring
           /\ atcap' = (atcap \/ (adm /\ resume /\ e0.count = MAX))
-          /\ left' = (left /\ Lost(e, e') = {} /\ Won(e, e') \subseteq (IF made /\ ~resume THEN {j} ELSE {}))
+          /\ left' = (left /\ Lost(e, e') = {} /\ Won(e, e') \subseteq (IF made /\ ~exempt THEN {j} ELSE {}))
           /\ kept' = (kept /\ Ended(e, e', ids, ids') = {})
           /\ ow' = IF Limited /\ made THEN ow \cup {j} ELSE ow
           /\ pend' = IF Limited /\ made THEN pend \cup {j} ELSE pend
           /\ heldok' = (heldok /\ (Limited /\ Cardinality(ow) >= QCAP - q => ~made))
           /\ roomref' = (roomref \/ (Limited /\ ~stalled /\ First(kind) /\ ~Open))
-          /\ halfok' = (halfok /\ (Limited /\ made /\ ~resume => e0.count < Half(QCAP - q)))
+          /\ halfok' = (halfok /\ (Limited /\ made /\ ~exempt => e0.count < Half(QCAP - q)))
           /\ resok' = (resok /\ ((Limited /\ QCAP >= 2 /\ q = 0 /\ ~stalled /\ resume /\ ~fail /\ free # {}
                                     /\ (IF SUPERSEDE THEN held = 0 ELSE RoomM(held))
                                     /\ len >= Floor(kind, FULL, SHORT, HELLO)
@@ -254,6 +293,12 @@ DialA == \E t \in 0..TMAX, j \in Slots, d \in 1..(TMAX + 1) :
 \* the host leaves events unread, or reads them
 Stall == stalled' = ~stalled /\ UNCHANGED <<e, ids, refused, left, timed, resumed, atcap, kept>> /\ UNCHANGED bk
 
+\* poll_transmit sends the oldest waiting retry (through the ledger, which may hold it back: it leaves the ring
+\* either way); nothing about a session changes
+Send == ring > 0 /\ ring' = ring - 1
+        /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok,
+                       roomref, halfok, resok, rejok, genok, rs, tokened, tokatcap>>
+
 \* a timer call at t: each due connection's next deadline (or its end), and after how many pops the queue stalls
 Timer == \E t \in 0..TMAX : \E ds \in [Slots -> {t, t + 2, Gone}], cut \in 0..(K + 1) :
     IF stalled THEN UNCHANGED vars
@@ -299,6 +344,7 @@ Accept ==
     /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, gone, busy, heldok, roomref>> /\ UNCHANGED hk
 
 Next == Arrive \/ Est \/ Close \/ Touch \/ DialA \/ Stall \/ Timer \/ Take \/ TakeGone \/ SubUp \/ Accept \/ AnswerA
+        \/ Send
 Spec == Init /\ [][Next]_vars
 
 Capped == e.count <= MAX
@@ -319,6 +365,8 @@ HolderKept == kept
 HeldBound == /\ \A j \in Slots : ~e.slots[j].use => ids[j] = 0
              /\ \A x \in IDS : Cardinality(Holders(x)) <= MAXH
 HeldRight == heldok
+TokenRight == tokened
+RingBound == ring <= RQ
 Placed == q + Cardinality(pend) + gone <= QCAP \/ ~Limited
 OwedExact == ow = pend /\ \A j \in ow : e.slots[j].use
 NoBusy == ~busy
@@ -329,11 +377,13 @@ RejectedRight == rejok
 GenuineServed == genok
 Inv == Capped /\ Exact /\ Shape /\ DeadlineBound /\ PollBound /\ RefusedRight /\ LeftRight /\ TimerRight /\ ResumeRight
        /\ HolderKept /\ HeldBound /\ HeldRight /\ Placed /\ OwedExact /\ NoBusy /\ HalfRight /\ HalfRoom /\ ResumeOpen
-       /\ RejectedRight /\ GenuineServed
+       /\ RejectedRight /\ GenuineServed /\ TokenRight /\ RingBound
 
 \* reachability witnesses: a resumption is admitted while the count is at the cap; an id gets MAXH holders; a first
 \* flight is refused for want of room
 NoResumeAtCap == ~atcap
 NoFullId == \A x \in IDS : Cardinality(Holders(x)) < MAXH
 NoRoomRefusal == ~roomref
+\* a reachability witness: a flight behind a token makes a session while the count is at the cap
+NoTokenAtCap == ~tokatcap
 =============================================================================

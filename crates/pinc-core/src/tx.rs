@@ -12,11 +12,13 @@
 //! names after the send, so each gets a turn and a session whose open has left waits behind the ordinary ones.
 //!
 //! The endpoint's own answers, the rejects it sends to a first message without a session (see `stateless`), go first,
-//! each already charged to the ledger.
+//! each already charged to the ledger. The retries the half-open cap offered (`retry`) leave after them and before any
+//! session's datagram, one per call, through the same gate as a session's.
 //!
 //! Invariants: one call returns one destination and a run of equal-size segments (the last may be shorter); no
 //! datagram leaves without passing the ledger; the buffer never holds more than the configured number of segments;
-//! the kept datagram is the only extra buffer and is sent first on the next call.
+//! the kept datagram and the retry ring are the only extra buffers, and the kept datagram is sent first on the next
+//! call.
 
 use core::net::SocketAddr;
 
@@ -56,6 +58,11 @@ ep_impl! {
                 len: t.len as u64,
                 seg: t.segment_size as u64,
             });
+            return Some(t);
+        }
+        if self.retries.waiting() > 0
+            && let Some(t) = self.send_retry(now, out)
+        {
             return Some(t);
         }
         loop {
@@ -112,10 +119,29 @@ ep_impl! {
     }
 
     /// Whether [`poll_transmit`](Self::poll_transmit) has anything to write or to do: a datagram kept from the last
-    /// call, a reject waiting to be sent, or a session that may have something to send. When it says no, a call
-    /// returns `None` and changes nothing.
+    /// call, a reject or a retry waiting to be sent, or a session that may have something to send. When it says no, a
+    /// call returns `None` and changes nothing.
     pub fn transmit_waiting(&self) -> bool {
-        self.stash_meta.is_some() || !self.rejects.is_empty() || self.dirty_front().is_some()
+        self.stash_meta.is_some()
+            || !self.rejects.is_empty()
+            || self.retries.waiting() > 0
+            || self.dirty_front().is_some()
+    }
+
+    /// Write the oldest waiting retry that the ledger lets leave into `out`; a retry the ledger holds back leaves the
+    /// ring all the same (the dialer resends on its own timer). Out of line and cold, as `send_reject`: the transmit
+    /// poll of an established session tests the ring and calls this only when a retry waits.
+    #[cold]
+    #[inline(never)]
+    fn send_retry(&mut self, now: u64, out: &mut [u8]) -> Option<Transmit> {
+        while let Some((local, remote, len)) = self.retries.pop(out) {
+            if self.gate(now, remote, len, 1) {
+                self.counters.retries_sent += 1;
+                self.counters.datagrams_out += 1;
+                return Some(Transmit { local, remote, len, segment_size: len });
+            }
+        }
+        None
     }
 
     /// The remote of `path` as a trace number, `u64::MAX - 1` when the path has no address (cargo feature `trace`).

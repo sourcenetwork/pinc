@@ -108,6 +108,8 @@ import Pinc.CoreHeld
 import Pinc.CoreHeldThm
 import Pinc.CoreExtIn
 import Pinc.CoreExtInThm
+import Pinc.CoreRetry
+import Pinc.CoreRetryThm
 import Pinc.CoreReach
 import Pinc.CoreReachThm
 import Pinc.TraceOrphan

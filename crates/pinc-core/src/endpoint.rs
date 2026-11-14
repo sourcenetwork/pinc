@@ -150,6 +150,9 @@ pub(crate) struct Counters {
     pub(crate) stateless_rejects: u64,
     pub(crate) stateless_refused: u64,
     pub(crate) retired: u64,
+    pub(crate) retries_sent: u64,
+    pub(crate) retries_dropped: u64,
+    pub(crate) token_admitted: u64,
 }
 
 /// The endpoint; see the module docs.
@@ -250,9 +253,11 @@ pub struct Endpoint<
     pub(crate) rejoin_sent: Table<SocketAddr, u64, REJOIN_ADDRS>,
     pub(crate) counters: Counters,
     pub(crate) trace: TraceLog,
-    /// The rejects the endpoint answers first messages with, without a session, that wait to be sent. Declared last:
-    /// it is touched only when a first message is rejected, and placed here it moves no field a packet touches.
+    /// The rejects the endpoint answers first messages with, without a session, that wait to be sent, and the retry key
+    /// with the retries waiting to leave (see `retry`). Declared last: they are touched only when a first message is
+    /// rejected or refused at the half-open cap, and placed here they move no field a packet touches.
     pub(crate) rejects: crate::stateless::Rejects,
+    pub(crate) retries: crate::retry::Retries,
 }
 
 /// The connection table: lent by the caller, or (with `alloc`) owned by the endpoint. An owned table has room for
@@ -531,6 +536,7 @@ ep_impl! {
             counters: Counters::default(),
             trace: TraceLog::new(),
             rejects: crate::stateless::Rejects::new(),
+            retries: crate::retry::Retries::new(),
         }
     }
 
@@ -659,6 +665,10 @@ ep_impl! {
             fragments_evicted: self.orphans.counts.evicted,
             fragments_waiting: self.orphans.waiting(),
             owed: self.owed,
+            retries_sent: self.counters.retries_sent,
+            retries_waiting: self.retries.waiting(),
+            retries_dropped: self.counters.retries_dropped,
+            token_admitted: self.counters.token_admitted,
         }
     }
 

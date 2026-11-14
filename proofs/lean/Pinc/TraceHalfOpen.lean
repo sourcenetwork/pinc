@@ -64,9 +64,10 @@ structure St where
   adm : Option (Bool × Bool)
 
 /-- One decision of a call: `[0, admitted, count, resume, room, owed]` an admission (admitted 1 made a session, 0 was
-refused, 2 was answered with a reject without a session, 3 was dropped), `[1, slot, dial, 0, 0, 0]` a session made, `[2, slot, 0, 0, 0,
-0]` established, `[3, slot, 0, 0, 0, 0]` expired (the next decision frees it), `[4, slot, 0, 0, 0, 0]` freed; `n` is
-how many sessions held the datagram's id. -/
+refused, 2 was answered with a reject without a session, 3 was dropped; resume 1 a ticket that opens, 2 a retry token
+that opens, either exempting it from the cap), `[1, slot, dial, 0, 0, 0]` a session made, `[2, slot, 0, 0, 0, 0]`
+established, `[3, slot, 0, 0, 0, 0]` expired (the next decision frees it), `[4, slot, 0, 0, 0, 0]` freed; `n` is how
+many sessions held the datagram's id. -/
 def stepOf (p : P) (op : String) (now kind len n genuine : Nat) (st : St) (s : List Nat) (next : Option (List Nat)) :
     Except String St := do
   match s with
@@ -75,15 +76,16 @@ def stepOf (p : P) (op : String) (now kind len n genuine : Nat) (st : St) (s : L
     check (isFirst kind) "an admission of a type that starts nothing"
     check (room p n) s!"a first flight went to the admission for an id that {n} sessions hold"
     check (c == st.e.count) s!"the admission used the count {c}, the model holds {st.e.count}"
-    check (r == 0 || kind == 6) "a resumption that is no Hello"
+    check (r != 1 || kind == 6) "a resumption that is no Hello"
+    check (r ≤ 2) "an exemption that is neither a ticket nor a retry token"
     check (a ≤ 3) "an admission that is neither made, refused, answered with a reject nor dropped"
     if a ≥ 2 then
       check (r == 0 && forged kind && decide (ow < rm) && decide (floor p kind ≤ len) && (genuine == 0 || n > 0))
         "a first packet answered without a session that is not a short Initial or a Hello of its floor's size, or no room, or a genuine one with no session under its id"
     else
-      check ((a == 1) == (decide (ow < rm) && admits { p with max := halfCap p.max rm } st.e.count kind len (r == 1)))
+      check ((a == 1) == (decide (ow < rm) && admits { p with max := halfCap p.max rm } st.e.count kind len (r != 0)))
         "the admission differs from the rule"
-    pure { st with adm := some (a == 1, r == 1) }
+    pure { st with adm := some (a == 1, r != 0) }
   | [1, j, 1, _, _, _] =>
     check (j < st.e.slots.length && at? st.e.slots j == none) "a dial took a slot in use"
     pure { st with e := dial st.e j now p.life }

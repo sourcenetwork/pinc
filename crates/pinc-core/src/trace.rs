@@ -58,12 +58,20 @@ pub enum TraceEvent {
         admitted: u64,
         /// Unauthenticated sessions at the decision.
         half_open: u64,
-        /// 1 if a ticket resume (exempt from the cap).
+        /// What exempts it from the cap: 0 nothing, 1 a ticket resume, 2 a retry token that opened.
         resume: u64,
         /// The room the host has left to accept sessions, at most `i32::MAX`.
         room: u64,
         /// Server sessions owed to the host.
         owed: u64,
+    },
+    /// The half-open cap refused a first flight and a retry was offered: `queued` 1 if the ring took it, with `waiting`
+    /// retries in the ring after.
+    Retry {
+        /// 1 if queued.
+        queued: u64,
+        /// Retries waiting after the decision.
+        waiting: u64,
     },
     /// An unauthenticated session lived its life (30 s, 60 s on a thin node, 60 s once it answered) and was dropped.
     HalfOpenExpired {
@@ -232,6 +240,7 @@ impl TraceEvent {
             Self::LedgerTx { .. } => "ledger_tx",
             Self::HalfOpen { .. } => "half_open",
             Self::HalfOpenExpired { .. } => "half_open_expired",
+            Self::Retry { .. } => "retry",
             Self::Acp { .. } => "acp",
             Self::Gate { .. } => "gate",
             Self::Early { .. } => "early",
@@ -284,6 +293,7 @@ impl TraceEvent {
                 ],
                 5,
             ),
+            Self::Retry { queued, waiting } => ([("queued", queued), ("waiting", waiting), NONE, NONE, NONE], 2),
             Self::HalfOpenExpired { slot } => ([("slot", slot), NONE, NONE, NONE, NONE], 1),
             #[cfg(feature = "trace")]
             Self::TxGone { slot } | Self::TxDrop { slot } => ([("slot", slot), NONE, NONE, NONE, NONE], 1),
