@@ -174,10 +174,11 @@ test *args:
     cargo nextest run --workspace --all-features --profile ci {{args}}
     cargo nextest run -p pinc --no-default-features --lib --profile ci {{args}}
 
-# The stack tests in an application's debug build: every crate at opt-level 0 (`--cargo-profile` is cargo's profile,
-# nextest's own `--profile` is its configuration).
+# The stack tests (a relay's, and the quiet-parent probe's on 1 MiB) in an application's debug build: every crate at
+# opt-level 0 (`--cargo-profile` is cargo's profile, nextest's own `--profile` is its configuration). `--test` names
+# the two binaries to build: the filter alone would build every test binary at opt-level 0, tens of gigabytes.
 unoptimised *args:
-    cargo nextest run --cargo-profile unoptimised -p pinc-tests --test relay_stack {{args}}
+    cargo nextest run --cargo-profile unoptimised -p pinc-tests --test relay_stack --test core_sub_probe -E 'binary(relay_stack) | (binary(core_sub_probe) & test(one_mebibyte))' {{args}}
 
 # The core's own tests with its tables at the sizes of a small device (`pinc-core`, `sizes`), in a build directory of
 # their own: the sizes are the compiler's environment, and a build with them is another build.

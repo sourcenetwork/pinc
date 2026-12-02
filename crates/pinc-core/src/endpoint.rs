@@ -84,8 +84,10 @@ pub(crate) const REJOIN_ADDRS: usize = crate::sizes::size!("PINC_REJOIN_ADDRS", 
 /// How long a closing session may wait for its CLOSE to leave before it is dropped.
 pub(crate) const CLOSE_GRACE: u64 = 1_000_000_000;
 
-/// How the endpoint behaves; [`EndpointConfig::new`] holds the defaults.
+/// How the endpoint behaves; [`EndpointConfig::new`] holds the defaults. Build it with `new` and set fields after:
+/// it is `non_exhaustive`, so a field added later is not a breaking change.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct EndpointConfig {
     /// The base configuration of every connection. The connection id length is forced to [`CID_LEN`].
     pub conn: Config,
@@ -95,6 +97,11 @@ pub struct EndpointConfig {
     pub tickets_per_session: u8,
     /// How long an issued ticket lives, in seconds.
     pub ticket_lifetime_s: u32,
+    /// How long a quiet-parent dial waits for the probed session's answer before it makes its own handshake
+    /// (`QUIET_PROBE`), in nanoseconds. 0, the default: two of the probed session's probe timeouts, the bound
+    /// taken from its round trip. A wait of 20 s or more (the time
+    /// after which a session counts as quiet) is cut to just under it.
+    pub probe_window: u64,
 }
 
 /// The path id of entry `index` of the path table, whose entry holds `generation`.
@@ -114,6 +121,7 @@ impl EndpointConfig {
             seed,
             tickets_per_session: 1,
             ticket_lifetime_s: pinc_security::tickets::DEFAULT_TICKET_LIFETIME_S,
+            probe_window: 0,
         }
     }
 }
