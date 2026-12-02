@@ -338,6 +338,7 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `HalfOpen_rej` | TMAX 4 -> 3 |
 | `HalfOpen_rejfill` | TMAX 4 -> 0, LENS {0, 1, 2, 3} -> {3} |
 | `HalfOpen_retry` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {0, 3} (no session reaches its end by the clock: that end is met by the deep config) |
+| `HalfOpen_retryroom` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {0, 3} (no session reaches its end by the clock: that end is met by the deep config) |
 | `HalfOpen_room` | TMAX 3 -> 1, LENS {0, 1, 2, 3} -> {3} (no session reaches its end by the clock: that end is met by the deep config, TMAX 3) |
 | `HalfOpen_room2` | TMAX 3 -> 0, LENS {0, 1, 2, 3} -> {3} (no session reaches its end by the clock: that end is met by the deep config, TMAX 3; a timer call still frees a connection that ended) |
 | `HalfOpen_roomreach` | LENS {0, 1, 2, 3} -> {0, 3} |

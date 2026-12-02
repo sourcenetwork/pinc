@@ -55,8 +55,8 @@
 (*    call at or after its end or when its connection ended (HolderKept);  *)
 (*  - an id never has more than MAXH holders, and a free slot holds no id  *)
 (*    (HeldBound);                                                         *)
-(*  - no first flight makes a session while the owed sessions fill the     *)
-(*    room, a new holder of a held id included (HeldRight);                *)
+(*  - no first flight makes a session or a retry while the owed sessions   *)
+(*    fill the room, a new holder of a held id included (HeldRight);       *)
 (*  - the sessions waiting and those owed never pass QCAP (Placed), the    *)
 (*    owed are exactly those whose Incoming the host has not read, all in  *)
 (*    use (OwedExact), and no session that finished its handshake finds    *)
@@ -123,7 +123,10 @@
 (* ring full (HalfOpen_ring breaks RingBound). HalfOpen_tokreach is a      *)
 (* reachability witness: a flight behind a token makes a session at the    *)
 (* cap. A session behind a token is exempt from the half of the room too   *)
-(* (HalfRight reads the exemption), bounded by the room alone.             *)
+(* (HalfRight reads the exemption), bounded by the room alone. A flight    *)
+(* refused for want of room gets no retry: BUG_RETRYROOM offers one all    *)
+(* the same, and HalfOpen_retrynoroom breaks HeldRight with it;            *)
+(* HalfOpen_retryroom checks Inv with tokens, a ring and a room of one.    *)
 (* Lean counterpart: proofs/lean/Pinc/CoreHalfOpen*.lean,                  *)
 (* proofs/lean/Pinc/CoreBacklog*.lean for the room, and                    *)
 (* proofs/lean/Pinc/CoreRetry*.lean for the ring and the token.            *)
@@ -131,7 +134,7 @@
 EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS K, MAX, LIFE, HOLD, FULL, SHORT, HELLO, TMAX, LENS, IDS, MAXH, BUG_LE, BUG_GE, SUPERSEDE,
           QCAP, BUG_ROOM, BUG_EST, BUG_GONE, BUG_SUB, BUG_HALF, BUG_HOLD, BUG_REJ, BUG_LATE,
-          RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING
+          RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING, BUG_RETRYROOM
 VARIABLES e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
           halfok, resok, rejok, genok, rs, ring, tokened, tokatcap
 \* the history flags of the half rule, of the rejected first packets and of the tokens, the slots whose session a
@@ -210,8 +213,12 @@ Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOL
                       /\ BUG_REJ \/ ~rej
                       /\ IF SUPERSEDE THEN held = 0 ELSE RoomM(held)
            adm == through /\ AdmitM(e0.count, kind, len, exempt)
-           \* refused by the cap alone, past the room and the floor: a retry is offered
-           capped == through /\ len >= Floor(kind, FULL, SHORT, HELLO) /\ ~adm
+           \* refused by the cap alone, past the room and the floor: a retry is offered (under BUG_RETRYROOM also to a
+           \* flight refused for want of room)
+           capped == /\ \/ through
+                        \/ (BUG_RETRYROOM /\ ~stalled /\ First(kind) /\ (BUG_REJ \/ ~rej)
+                            /\ (IF SUPERSEDE THEN held = 0 ELSE RoomM(held)))
+                     /\ len >= Floor(kind, FULL, SHORT, HELLO) /\ ~adm
            free == {k \in Slots : ~e0.slots[k].use}
            made == adm /\ alpn /\ ~fail /\ free # {}
            j == MinOf(free)
@@ -229,7 +236,7 @@ Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOL
           /\ kept' = (kept /\ Ended(e, e', ids, ids') = {})
           /\ ow' = IF Limited /\ made THEN ow \cup {j} ELSE ow
           /\ pend' = IF Limited /\ made THEN pend \cup {j} ELSE pend
-          /\ heldok' = (heldok /\ (Limited /\ Cardinality(ow) >= QCAP - q => ~made))
+          /\ heldok' = (heldok /\ (Limited /\ Cardinality(ow) >= QCAP - q => ~made /\ ring' = ring))
           /\ roomref' = (roomref \/ (Limited /\ ~stalled /\ First(kind) /\ ~Open))
           /\ halfok' = (halfok /\ (Limited /\ made /\ ~exempt => e0.count < Half(QCAP - q)))
           /\ resok' = (resok /\ ((Limited /\ QCAP >= 2 /\ q = 0 /\ ~stalled /\ resume /\ ~fail /\ free # {}

@@ -1194,3 +1194,26 @@ fn a_flood_past_the_cap_holds_nothing_but_a_bounded_ring_of_small_retries() {
         assert_eq!((ns.retries_sent, ns.retries_waiting), (RETRIES as u64, 0));
     });
 }
+
+#[test]
+fn a_first_flight_the_accept_queue_has_no_room_for_gets_no_retry() {
+    big_stack(|| {
+        let now = 100 * SEC_NS;
+        let (mut ep, addr) = big_server(now);
+        // A room of four: the cap is two, so the third flight is refused by the cap with room left, and gets a retry.
+        ep.set_backlog_room(4);
+        for i in 0..3 {
+            feed(&mut ep, addr, now, i, craft(i + 1, 1, 1200));
+        }
+        let ns = ep.node_stats();
+        assert_eq!((ns.half_open, ns.owed, ns.retries_waiting), (2, 2, 1));
+        assert_eq!(ns.backlog_refused, 0);
+        // The host has room for the two it owes and no more: a flight is refused before the cap, and no retry offers
+        // it a session the host could not take.
+        ep.set_backlog_room(2);
+        feed(&mut ep, addr, now, 3, craft(4, 1, 1200));
+        let ns = ep.node_stats();
+        assert_eq!((ns.half_open, ns.owed, ns.retries_waiting), (2, 2, 1));
+        assert_eq!((ns.backlog_refused, ns.retries_dropped), (1, 0));
+    });
+}
