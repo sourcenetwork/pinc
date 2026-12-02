@@ -22,13 +22,30 @@
 (* active path is direct are fixed per behaviour; the end of the quiet     *)
 (* period after a resume is the constant QU. Times are whole seconds.      *)
 (*                                                                         *)
+(* A dial probing the session (QUIET_PROBE, sub.rs) marks it until the     *)
+(* probe's packet goes (probed: probed_until > now and probed_ping_for not *)
+(* yet at it). While it is marked, settle_core overrides the plan's ping:  *)
+(* none outside a pulse (run_timer challenges the path and the             *)
+(* connection's keepalive stands down), now in a pulse (the carrier sends  *)
+(* it), and the overridden plan is the one stored. The mark ends when the  *)
+(* probe's packet goes (ProbeSent: run_timer's challenge, a send, or the   *)
+(* carrier's Pulse), when a packet of the peer comes back (Recv and Acked: *)
+(* the ride clears it first), or when the probe ends otherwise (ProbeEnd:  *)
+(* a lapse, a close of the dial).                                          *)
+(*                                                                         *)
 (* Properties (the documentation of settle_core, set_keepalive and         *)
 (* SetPulse):                                                              *)
-(*  - Applied: outside a pulse, the interval the connection holds, counted *)
-(*    from the last send, ends at the plan's ping (and there is none when  *)
-(*    the plan has no ping): the plan is the one applied;                  *)
+(*  - Applied: outside a pulse and a probe, the interval the connection    *)
+(*    holds, counted from the last send, ends at the plan's ping (and      *)
+(*    there is none when the plan has no ping): the plan is the one        *)
+(*    applied;                                                             *)
 (*  - PulseOff: while the keepalive is handed to the layer above the       *)
-(*    connection holds no interval (the endpoint sends no PING itself).    *)
+(*    connection holds no interval (the endpoint sends no PING itself);    *)
+(*  - ProbeQuiet: while a probe of a session outside a pulse waits for its *)
+(*    packet the connection holds no interval (the probe's challenge is    *)
+(*    the packet);                                                         *)
+(*  - ProbeDue: while a probe of a pulse session waits for its packet the  *)
+(*    plan's ping is now, so the carrier is told it is due.                *)
 (* Configs: Settle.cfg, every role, side and path kind but a quiet dialing *)
 (* session on a direct path, no quiet period; Settle_watch.cfg (a quiet    *)
 (* dialing session on a direct path) and Settle_held.cfg (a quiet period)  *)
@@ -36,12 +53,15 @@
 (* moves: with the fix of core.md (settle hands the interval over every    *)
 (* time) the connection's PING falls at the plan. Before it the stored     *)
 (* interval was not applied again and TLC found Applied violated there     *)
-(* (the findings).                                                         *)
+(* (the findings). Settle_w_probe.cfg is a witness: NoProbeOverride is     *)
+(* violated, so a probe that stands a planned keepalive down is reached.   *)
+(* Not modelled: the session's deadline, which includes now while the      *)
+(* probe's packet waits.                                                   *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 CONSTANTS TIMES, ROLES, DIALERS, DIRECTS, WATCH, QU
-VARIABLES kind, now, tx, rx, app, flight, pulse, plan, applied
-vars == <<kind, now, tx, rx, app, flight, pulse, plan, applied>>
+VARIABLES kind, now, tx, rx, app, flight, pulse, probed, plan, applied
+vars == <<kind, now, tx, rx, app, flight, pulse, probed, plan, applied>>
 
 INSTANCE KeepaliveOps
 
@@ -54,26 +74,36 @@ In(t, tx1, rx1, app1, fl1) ==
 \* the interval settle_core hands the connection for plan p
 Interval(p, tx1, pl1) == IF pl1 \/ ~p.ping.some THEN None ELSE Some(N!SatSub(p.ping.v, Sc(tx1)))
 
+\* the plan as settle_core overrides it while a probe of the session waits for its packet (QUIET_PROBE)
+Probed(p, t, pl1, pr1) == IF ~pr1 THEN p ELSE [p EXCEPT !.ping = IF pl1 THEN Some(Sc(t)) ELSE None]
+
 \* settle at t with these inputs, the plan held being plan0
-Settled(t, tx1, rx1, app1, fl1, pl1, plan0) ==
-    LET p == Plan(In(t, tx1, rx1, app1, fl1))
-    IN /\ now' = t /\ tx' = tx1 /\ rx' = rx1 /\ app' = app1 /\ flight' = fl1 /\ pulse' = pl1
+Settled(t, tx1, rx1, app1, fl1, pl1, pr1, plan0) ==
+    LET p == Probed(Plan(In(t, tx1, rx1, app1, fl1)), t, pl1, pr1)
+    IN /\ now' = t /\ tx' = tx1 /\ rx' = rx1 /\ app' = app1 /\ flight' = fl1 /\ pulse' = pl1 /\ probed' = pr1
        /\ plan' = p
        /\ applied' = Interval(p, tx1, pl1)  \* fix C4: handed over every settle, whether the plan changed or not
        /\ UNCHANGED kind
 
 Init == /\ kind \in Kinds
-        /\ now = 0 /\ tx = 0 /\ rx = 0 /\ app = 0 /\ flight = FALSE /\ pulse = FALSE
+        /\ now = 0 /\ tx = 0 /\ rx = 0 /\ app = 0 /\ flight = FALSE /\ pulse = FALSE /\ probed = FALSE
         /\ plan = [ping |-> None, review |-> None]
         /\ applied = None
 
-Timer(t) == Settled(t, tx, rx, app, flight, pulse, plan)
-SendData(t) == Settled(t, t, rx, app, TRUE, pulse, plan)
-SendAck(t) == Settled(t, t, rx, app, flight, pulse, plan)
-Recv(t) == Settled(t, tx, t, app, flight, pulse, plan)
-Acked(t) == Settled(t, tx, t, app, FALSE, pulse, plan)
-AppData(t) == Settled(t, tx, rx, t, flight, pulse, plan)
-SetPulse(t, on) == Settled(t, tx, rx, app, flight, on, [plan EXCEPT !.ping = None])
+Timer(t) == Settled(t, tx, rx, app, flight, pulse, probed, plan)
+SendData(t) == Settled(t, t, rx, app, TRUE, pulse, probed, plan)
+SendAck(t) == Settled(t, t, rx, app, flight, pulse, probed, plan)
+Recv(t) == Settled(t, tx, t, app, flight, pulse, FALSE, plan)
+Acked(t) == Settled(t, tx, t, app, FALSE, pulse, FALSE, plan)
+AppData(t) == Settled(t, tx, rx, t, flight, pulse, probed, plan)
+SetPulse(t, on) == Settled(t, tx, rx, app, flight, on, probed, [plan EXCEPT !.ping = None])
+\* a dial starts probing the session, which is then settled
+Probe(t) == Settled(t, tx, rx, app, flight, pulse, TRUE, plan)
+\* the probe's packet goes: run_timer's challenge is a send; a pulse session's ping goes through the carrier
+ProbeSent(t) == /\ probed
+                /\ Settled(t, IF pulse THEN tx ELSE t, rx, app, flight, pulse, FALSE, plan)
+\* the probe ends before its packet went (a lapse, a close of the dial)
+ProbeEnd(t) == Settled(t, tx, rx, app, flight, pulse, FALSE, plan)
 
 Next == \E t \in TIMES :
             /\ t >= now
@@ -84,9 +114,17 @@ Next == \E t \in TIMES :
                \/ Acked(t)
                \/ AppData(t)
                \/ \E on \in BOOLEAN : SetPulse(t, on)
+               \/ Probe(t)
+               \/ ProbeSent(t)
+               \/ ProbeEnd(t)
 Spec == Init /\ [][Next]_vars
 
-Applied == ~pulse => applied = Interval(plan, tx, FALSE)
+Applied == ~pulse /\ ~probed => applied = Interval(plan, tx, FALSE)
 PulseOff == pulse => applied = None
-Inv == Applied /\ PulseOff
+ProbeQuiet == probed /\ ~pulse => applied = None
+ProbeDue == probed /\ pulse => plan.ping = Some(Sc(now))
+Inv == Applied /\ PulseOff /\ ProbeQuiet /\ ProbeDue
+\* witness (Settle_w_probe.cfg), violated once a probe of a session outside a pulse stands down a keepalive the plan
+\* of the inputs has
+NoProbeOverride == ~(probed /\ ~pulse /\ applied = None /\ Plan(In(now, tx, rx, app, flight)).ping.some)
 =============================================================================
