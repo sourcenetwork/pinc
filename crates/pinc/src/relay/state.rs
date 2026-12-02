@@ -35,6 +35,7 @@ use crate::carrier::CarrierKind;
 use crate::keys::{Identity, Prekeys, is_identity};
 
 mod keep;
+mod members;
 mod mesh;
 #[cfg(test)]
 mod tests;
@@ -650,7 +651,8 @@ impl<S, K: KeyStore, A: Access> Core<S, K, A> {
                 self.dying(slot, Closed::Full);
                 return;
             }
-            let Ok(session) = self.sm.carrier_opened(now, peer, &mut self.fx) else {
+            let quota = self.access.quota(&peer).unwrap_or(self.limits.quota);
+            let Ok(session) = self.sm.carrier_opened_with(now, peer, quota, &mut self.fx) else {
                 self.counters.refused_carriers_full += 1;
                 self.dying(slot, Closed::Full);
                 self.flush();

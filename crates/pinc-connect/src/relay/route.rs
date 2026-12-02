@@ -107,7 +107,8 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
     fn fresh(&self, now: u64, node: &NodeId) -> bool {
         self.udp
             .get(node)
-            .is_some_and(|heard| now.saturating_sub(*heard) < rule::HUB_TUNNEL_FRESH_NS)
+            .and_then(|t| t.heard)
+            .is_some_and(|heard| now.saturating_sub(heard) < rule::HUB_TUNNEL_FRESH_NS)
     }
 
     /// SPL down `dst`'s UDP session if it is fresh and the packet fits.
@@ -294,9 +295,18 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
         self.deliver_held(now, node, sink);
     }
 
-    /// Record that `node` was heard on its validated UDP session at `now`; false if the table has no room for it.
+    /// Record that `node` was heard on its validated UDP session at `now`; false if the table has no room for it. The
+    /// session's meter, if the host registered one, is kept.
     pub(super) fn stamp(&mut self, now: u64, node: &NodeId) -> bool {
-        self.udp.insert(*node, now).is_ok()
+        if let Some(t) = self.udp.get_mut(node) {
+            t.heard = Some(now);
+            return true;
+        }
+        let t = super::members::Tunnel {
+            heard: Some(now),
+            meter: None,
+        };
+        self.udp.insert(*node, t).is_ok()
     }
 
     /// The host heard `node` on its validated UDP session at `now`: tunnel packets may use it for

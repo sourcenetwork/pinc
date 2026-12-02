@@ -10,7 +10,7 @@ PINC_TRACE_DIR="$dir" cargo test -q -p pinc-tests --features hwenc \
     --test trace_broadcast_reach --test trace_broadcast_repair --test trace_broadcast_statement \
     --test trace_broadcast_subs --test trace_broadcast_wire2 --test trace_connect_carriers --test trace_connect_drive \
     --test trace_connect_duty --test trace_connect_flight --test trace_connect_mapped --test trace_connect_node \
-    --test trace_connect_own_timer \
+    --test trace_connect_own_timer --test trace_connect_quota \
     --test trace_connect_queue --test trace_connect_sleep --test trace_core_backlog --test trace_core_route_index \
     --test trace_ctl --test trace_dag_block --test trace_dag_car --test trace_dag_cid --test trace_dag_sizes \
     --test trace_dgram_queue --test trace_dgram_size --test trace_dtn_request --test trace_dtn_want \
@@ -129,6 +129,7 @@ par trace_tlc TraceConnectHeldQueue connect-queue
 par trace_tlc TraceConnectMapped connect-mapped
 par trace_tlc TraceConnectNodeId connect-node
 par trace_tlc TraceConnectSleep connect-sleep
+par trace_tlc TraceConnectRelayQuota "relay quota"
 par trace_tlc TraceDgramQueue "datagram queues"
 par trace_tlc TraceEvQueue "event queue"
 par trace_tlc TraceIface "interface and suspension"

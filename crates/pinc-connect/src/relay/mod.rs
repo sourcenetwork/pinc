@@ -22,6 +22,7 @@
 pub mod clients;
 pub mod datagram;
 pub mod discovery;
+pub mod members;
 pub mod records;
 pub mod route;
 pub mod sleep;
@@ -40,6 +41,7 @@ use sleep::SleepError;
 use table::{Cache, Table};
 
 pub use clients::{NodeState, SessionId};
+pub use members::{Usage, Via};
 
 /// The numbers the relay rules use, in nanoseconds unless stated.
 pub mod rule {
@@ -98,7 +100,8 @@ impl Default for Quota {
 pub struct Config {
     /// This relay's node id.
     pub me: NodeId,
-    /// The limits applied to every carrier session.
+    /// The limits of a carrier session the host opens with no quota of its own ([`Relay::carrier_opened`]); see
+    /// [`members`] for a quota per member.
     pub quota: Quota,
     /// How long the mailbox holds a message.
     pub mailbox_max_age_ns: u64,
@@ -416,7 +419,7 @@ pub struct Relay<const C: usize, const R: usize, const MN: usize, const MB: usiz
     pub(crate) clients: Table<clients::Client, C>,
     pub(crate) gone: Table<u64, C>,
     pub(crate) sleeping: Table<Sleeper, C>,
-    pub(crate) udp: Table<u64, C>,
+    pub(crate) udp: Table<members::Tunnel, C>,
     // vertexia: direct-mapped, so a collision forgets the older reply route (it is a 30 s hint); an ordered table
     // would keep the newest entries instead
     pub(crate) fwd_back: Cache<FwdBack, C>,

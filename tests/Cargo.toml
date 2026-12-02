@@ -912,6 +912,10 @@ name = "trace_connect"
 path = "trace_connect.rs"
 
 [[test]]
+name = "trace_connect_quota"
+path = "trace_connect_quota.rs"
+
+[[test]]
 name = "trace_connect_records"
 path = "trace_connect_records.rs"
 
