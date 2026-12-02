@@ -345,6 +345,7 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `HalfOpen_strict` | TMAX 4 -> 3 |
 | `HalfOpen_sub` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {3} |
 | `HalfOpen_supersede` | TMAX 4 -> 3 |
+| `HalfOpen_tokroom` | TMAX 1 -> 0 (no session reaches its end by the clock: the ends of sessions behind tokens are met by HalfOpen_retry and HalfOpen_retryroom) |
 | `Handshake` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (HandshakeQuickBound) |
 | `HandshakeConfirm` | MaxT 10 -> 9 |
 | `HandshakeConfirm_nobound` | MaxT 10 -> 9 |

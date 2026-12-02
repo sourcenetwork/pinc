@@ -1,11 +1,11 @@
 //! The runs of the half-open trace: the big endpoint (floors, the cap, a resumption at the cap, replays, a close and the
 //! lifetime) and the small one (a full slot table, no protocol, a stalled queue, a clock that steps back).
 
-use pinc_core::{Command, CommandError, MAX_DATAGRAM, Role};
+use pinc_core::{Command, CommandError, MAX_DATAGRAM, MAX_TOKEN_HALF_OPEN, Role};
 use pinc_security::message::{FULL_INITIAL_MIN, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
 use pinc_tests::*;
 
-use crate::common::{BK, HOLD, MAX, SK, craft, floor, kind_of, source};
+use crate::common::{BK, HOLD, MAX, SK, craft, floor, is_retry, kind_of, source};
 use crate::duo::{Duo, pick_time};
 use crate::rec::{Rec, Seen};
 
@@ -201,7 +201,8 @@ pub fn small_run(run: u32, seed: u64) -> (String, String, Seen) {
 
 /// The big endpoint with a room smaller than twice the cap: the counted sessions hold at most half of it, so the cap the
 /// flood meets is the room's half and not the code's 256, and the forged short Initials and Hellos among it take
-/// nothing.
+/// nothing. Then full Initials past the full cap get retries and come back behind them, admitted until the sessions
+/// behind tokens fill their bound (a quarter of the room here); one held back comes after that and is refused.
 pub fn room_run(run: u32, seed: u64) -> (String, String, Seen) {
     let mut rng = SplitMix64::new(seed);
     let now = 100 * SEC_NS + (rng.next_u64() % 1000) * MS_NS;
@@ -217,6 +218,43 @@ pub fn room_run(run: u32, seed: u64) -> (String, String, Seen) {
         r.dgram(now, source(id), craft(id, kind, len, 0, id as u8), None);
         now += MS_NS * (rng.next_u64() % 40);
     }
+    let tcap = MAX_TOKEN_HALF_OPEN.min(room / 4);
+    let len = FULL_INITIAL_MIN.max(40);
+    let mut spare = None;
+    for _ in 0..(room + 4 * tcap + 40) {
+        if r.ep.node_stats().token_half_open == tcap && spare.is_some() {
+            break;
+        }
+        id += 1;
+        r.dgram(now, source(id), craft(id, 1, len, 0, id as u8), None);
+        for (_, to, retry) in r.transmit(now) {
+            if to != source(id) || !is_retry(&retry) {
+                continue;
+            }
+            let mut d = retry;
+            d.extend(craft(id, 1, len, 0, id as u8));
+            if spare.is_none() {
+                spare = Some((id, d));
+            } else {
+                r.dgram(now, source(id), d, None);
+            }
+        }
+        now += MS_NS * (rng.next_u64() % 4);
+    }
+    let Some((sid, d)) = spare else {
+        panic!("no full Initial got a retry");
+    };
+    assert_eq!(
+        r.ep.node_stats().token_half_open,
+        tcap,
+        "the sessions behind tokens did not fill their bound"
+    );
+    r.dgram(now, source(sid), d, None);
+    assert_eq!(
+        r.ep.node_stats().token_refused,
+        1,
+        "the token past the bound was not refused"
+    );
     let mut rounds = 0;
     while !r.unauth().is_empty() && rounds < 400 {
         rounds += 1;

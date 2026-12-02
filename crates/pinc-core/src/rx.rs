@@ -17,7 +17,14 @@
 //! prekey or ticket this node does not hold) is answered by the endpoint without a session (`stateless`), one it would
 //! not answer at all is dropped, and neither takes a half-open slot. A first flight the cap refuses is answered with a
 //! retry token and nothing is kept for it (see `retry`); the flight that comes back behind a token that opens for its
-//! address and id is exempt from the count as a resumption is, because the token proves the address hears this node.
+//! address and id is exempt from the 256 as a resumption is, because the token proves the address hears this node, but
+//! it counts against a bound of its own: fewer than [`MAX_TOKEN_HALF_OPEN`] such sessions and fewer than a quarter of
+//! the room the host left (rounded down). The sessions of both counts then hold at most 384 slots and about three
+//! quarters of the room, and the last quarter stays for peers that resume. A flight behind a token past that bound goes
+//! to the cap as any other and, refused there, gets no new retry: no retry is offered while the bound is full, so a
+//! token never loops. The bound is the endpoint's, not an address's: a host with many addresses would get past a cap
+//! per address, which would also hold state per address; the one bound keeps what all addresses together hold to it,
+//! for their 30 s, and leaves the 256 and the resumers' place as they were.
 //! The token leads the flight's datagram as a retry packet, which every reading of the flight skips. Every server
 //! session a first flight makes is owed to the host until the host reads its `Incoming` (`session_taken`) or it ends,
 //! and while the owed sessions fill the room the host has left to accept them (`set_backlog_room`) no first flight
@@ -51,6 +58,9 @@ use crate::trace::trace;
 const MAX_CANDIDATES: usize = 4;
 /// The most unauthenticated sessions.
 pub const MAX_HALF_OPEN: usize = 256;
+/// The most unauthenticated sessions admitted behind a retry token, beside the [`MAX_HALF_OPEN`]: half as many, so the
+/// two together hold at most 384 slots.
+pub const MAX_TOKEN_HALF_OPEN: usize = MAX_HALF_OPEN / 2;
 /// How long an unauthenticated session lives on a node that is not thin (30 s), until it answers as a responder. It
 /// lives as long as an unestablished handshake may last ([`connect_limit`]), so a thin node keeps it twice as long.
 pub const HALF_OPEN_LIFE: u64 = connect_limit(false);
@@ -409,19 +419,29 @@ ep_impl! {
             },
             _ => false,
         };
-        // A flight behind a retry token that opens for its address and id is exempt from the cap as a resumption is.
-        let token = !resume && echoed(buf).0.is_some_and(|t| self.retries.opens(now, &remote, &first.odcid, &t));
+        // A flight behind a retry token that opens for its address and id is exempt from the cap as a resumption is,
+        // while the sessions behind tokens hold fewer than their own bound: the smaller of the code's and a quarter of
+        // the room, so the two counts leave the room's last quarter to peers that resume. Past it the flight goes to
+        // the cap as any other.
+        let opened = !resume && echoed(buf).0.is_some_and(|t| self.retries.opens(now, &remote, &first.odcid, &t));
+        let token_room = self.token_half_open < MAX_TOKEN_HALF_OPEN.min(self.backlog_room / 4);
+        let token = opened && token_room;
         // Sessions whose peer is not authenticated yet hold at most half of that room (rounded up): what first flights
         // that never finish can reserve leaves the other half to peers that resume with a ticket.
         let cap = MAX_HALF_OPEN.min(self.backlog_room.div_ceil(2));
         let admitted = resume || token || self.half_open < cap;
-        self.note_first(now, u64::from(admitted), u64::from(resume) + 2 * u64::from(token));
+        let exempt = if resume { 1 } else if token { 2 } else if opened { 3 } else { 0 };
+        self.note_first(now, u64::from(admitted), exempt);
         if !admitted {
-            // At the cap, a flight that met its floor and the room gets a retry token instead of a session: nothing is
-            // kept for its peer but the retry in a bounded ring, sent through the ledger. A flight that comes here as
-            // another holder of an id (see `offer`) is answered the same way: its token, bound to the same id, comes
-            // back to `offer`, which hands it here again only while the id has room for another holder.
-            if self.retries.keyed(&mut self.drbg) {
+            if opened {
+                // Behind a token that opened, past the token bound and the cap: no new retry, so no token loops.
+                self.counters.token_refused += 1;
+            } else if token_room && self.retries.keyed(&mut self.drbg) {
+                // At the cap, a flight that met its floor and the room gets a retry token instead of a session, while
+                // the token bound has room for it: nothing is kept for its peer but the retry in a bounded ring, sent
+                // through the ledger. A flight that comes here as another holder of an id (see `offer`) is answered the
+                // same way: its token, bound to the same id, comes back to `offer`, which hands it here again only
+                // while the id has room for another holder.
                 let queued = self.retries.push(now, local, remote, first.scid, first.odcid);
                 self.counters.retries_dropped += u64::from(!queued);
                 trace!(self, now, Retry { queued: u64::from(queued), waiting: self.retries.waiting() as u64 });
@@ -430,7 +450,7 @@ ep_impl! {
             return;
         }
         let (odcid, total) = (first.odcid, first.total);
-        let Some(i) = self.accept(now, odcid, !resume && !token) else {
+        let Some(i) = self.accept(now, odcid, !resume && !token, token) else {
             self.counters.dropped_in += 1;
             return;
         };
@@ -456,7 +476,8 @@ ep_impl! {
 
     /// Record the decision on a first message: `admitted` 1 a session may start, 0 refused (the floor, the room or the
     /// cap), 2 answered with a reject because the prekey or ticket is not held, 3 dropped without an answer; `exempt`
-    /// what exempts it from the cap, 0 nothing, 1 a ticket that opens, 2 a retry token that opens.
+    /// what exempts it from the cap, 0 nothing, 1 a ticket that opens, 2 a retry token that opens, 3 a retry token that
+    /// opens but finds the token bound full (it does not exempt the flight).
     #[cfg_attr(
         not(feature = "trace"),
         allow(unused_variables, clippy::unused_self, reason = "only the trace reads them")
@@ -488,10 +509,10 @@ ep_impl! {
     }
 
     /// Create the server session for a first handshake message; `counted` when it counts against the half-open cap
-    /// (neither a resumption nor a flight behind a retry token).
+    /// (neither a resumption nor a flight behind a retry token), `token` when it counts against the token bound.
     // Out of line, as `free_slot`: a whole connection moves here.
     #[inline(never)]
-    fn accept(&mut self, now: u64, odcid: ConnId, counted: bool) -> Option<usize> {
+    fn accept(&mut self, now: u64, odcid: ConnId, counted: bool, token: bool) -> Option<usize> {
         let alpns = self.alpn_list()?;
         let (i, mem) = self.alloc_slot(false, now)?;
         let cfg = self.conn_config(None);
@@ -521,9 +542,13 @@ ep_impl! {
         slot.m.unauth = true;
         slot.m.owed = true;
         slot.m.half_open = counted;
+        slot.m.token = token;
         self.owed += 1;
         if counted {
             self.half_open += 1;
+        }
+        if token {
+            self.token_half_open += 1;
         }
         self.sync_cids(i, true);
         trace!(self, now, Session { slot: i as u64, step: 0, dialer: 0 });
@@ -586,6 +611,8 @@ pub struct HalfOpenSlot {
     pub life: u64,
     /// The session counts against [`MAX_HALF_OPEN`].
     pub counted: bool,
+    /// The session was admitted behind a retry token and counts against [`MAX_TOKEN_HALF_OPEN`].
+    pub token: bool,
     /// The deadline the session holds in the endpoint's heap.
     pub deadline: Option<u64>,
     /// A server session the host has not taken yet (`session_taken`), counted in `NodeStats::owed`.
@@ -603,6 +630,7 @@ ep_impl! {
             unauth: s.m.unauth,
             life: s.half_open_life(self.rtt.thin_node()),
             counted: s.m.half_open,
+            token: s.m.token,
             deadline: self.heap.deadline(i),
             owed: s.m.owed,
         })

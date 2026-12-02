@@ -238,6 +238,8 @@ pub(crate) struct Meta<const NP: usize> {
     pub(crate) created: u64,
     /// Counted against the half-open cap.
     pub(crate) half_open: bool,
+    /// Admitted behind a retry token, counted against the token bound instead of the half-open cap.
+    pub(crate) token: bool,
     /// A server session whose peer is not authenticated yet.
     pub(crate) unauth: bool,
     /// A server session the host has not taken yet (`Endpoint::session_taken`), counted in `Endpoint::owed`.
@@ -345,6 +347,7 @@ impl<const NP: usize> Meta<NP> {
         ctrl_pending: false,
         created: 0,
         half_open: false,
+        token: false,
         unauth: false,
         owed: false,
         allowed: false,

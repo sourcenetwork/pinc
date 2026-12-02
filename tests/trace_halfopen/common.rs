@@ -83,8 +83,17 @@ pub fn craft(odcid: u64, kind: u8, len: usize, off: u64, salt: u8) -> Vec<u8> {
 }
 
 /// The message type of a datagram whose first packet is a long Handshake packet that starts a message (offset 0, a
-/// length above 0), 1 to 8; 0 for any other datagram (a later part, another packet, garbage, an unknown type byte).
+/// length above 0), behind a retry packet if one leads the datagram, 1 to 8; 0 for any other datagram (a later part,
+/// another packet, garbage, an unknown type byte).
 pub fn kind_of(buf: &[u8]) -> u8 {
+    match LongHeader::parse(buf) {
+        Ok((h, hlen)) if h.ty == LongType::Retry => buf.get(hlen.saturating_add(h.body_len)..).map_or(0, kind_at),
+        _ => kind_at(buf),
+    }
+}
+
+/// The message type of a datagram's first packet, with no retry packet in front.
+fn kind_at(buf: &[u8]) -> u8 {
     let Ok((h, hlen)) = LongHeader::parse(buf) else {
         return 0;
     };
@@ -106,6 +115,11 @@ pub fn kind_of(buf: &[u8]) -> u8 {
         .and_then(|d| d.first().copied())
         .filter(|b| (1..=8).contains(b))
         .unwrap_or_default()
+}
+
+/// Whether a datagram the endpoint sent is a retry.
+pub fn is_retry(buf: &[u8]) -> bool {
+    LongHeader::parse(buf).is_ok_and(|(h, _)| h.ty == LongType::Retry)
 }
 
 /// The size floor of a first message type, `None` for a type that starts no session.

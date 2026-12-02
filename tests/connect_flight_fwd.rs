@@ -129,6 +129,8 @@ impl Port for Stub {
             retries_waiting: 0,
             retries_dropped: 0,
             token_admitted: 0,
+            token_half_open: 0,
+            token_refused: 0,
         })
     }
 

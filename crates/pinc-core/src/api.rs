@@ -823,6 +823,12 @@ pub struct NodeStats {
     pub retries_dropped: u64,
     /// Sessions admitted past the half-open cap on a retry token that opened.
     pub token_admitted: u64,
+    /// Unauthenticated sessions admitted on a retry token and not established yet: they count against their own bound,
+    /// the smaller of [`MAX_TOKEN_HALF_OPEN`](crate::MAX_TOKEN_HALF_OPEN) and a quarter of the room the host left.
+    pub token_half_open: usize,
+    /// First flights behind a token that opened, refused because the sessions behind tokens filled their bound and the
+    /// half-open cap was full: no new retry answers them, and the dialer resends on its own timer.
+    pub token_refused: u64,
 }
 
 /// A peer in the round-trip table.

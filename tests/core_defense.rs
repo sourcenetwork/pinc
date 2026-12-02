@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use pinc_core::{
-    Answer, Command, Endpoint, EndpointConfig, Event, LEDGER_ENTRIES, MAX_HALF_OPEN, Query, RETRIES, Role, Slot,
-    TraceEvent,
+    Answer, Command, Endpoint, EndpointConfig, Event, LEDGER_ENTRIES, MAX_HALF_OPEN, MAX_TOKEN_HALF_OPEN, Query,
+    RETRIES, Role, Slot, TraceEvent,
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Aead, Drbg, IdentityAlg, Keypair, Software};
@@ -211,7 +211,8 @@ fn a_flood_of_spoofed_sources_keeps_the_ledger_bounded_and_each_source_at_three_
 
 // ---- the half-open cap ----
 
-const BK: usize = MAX_HALF_OPEN + 44;
+/// Room past both bounds, the cap and the token bound, so the bounds and not the table refuse.
+const BK: usize = MAX_HALF_OPEN + MAX_TOKEN_HALF_OPEN + 44;
 type BigEp = Endpoint<'static, 'static, Caps, NoSource, 1, 2, 16, 1, BK, { BK * 10 }, 4, 4, 2>;
 type BigSlot = Slot<'static, Caps, NoSource, 1, 2, 16, 1>;
 
@@ -1215,5 +1216,126 @@ fn a_first_flight_the_accept_queue_has_no_room_for_gets_no_retry() {
         let ns = ep.node_stats();
         assert_eq!((ns.half_open, ns.owed, ns.retries_waiting), (2, 2, 1));
         assert_eq!((ns.backlog_refused, ns.retries_dropped), (1, 0));
+    });
+}
+
+// ---- the token bound ----
+
+/// The retries a full cap answers the forged full Initials for `ids` with, each from `from(id)`: (the source, the id,
+/// the retry datagram). The flights go a ring at a time, each ring sent before the next.
+fn retries_for(
+    ep: &mut BigEp,
+    addr: SocketAddr,
+    now: u64,
+    ids: std::ops::Range<u64>,
+    from: impl Fn(u64) -> SocketAddr,
+) -> Vec<(SocketAddr, u64, Vec<u8>)> {
+    let (mut out, mut buf) = (Vec::new(), vec![0u8; 65_536]);
+    let ids: Vec<u64> = ids.collect();
+    for ring in ids.chunks(RETRIES) {
+        for &id in ring {
+            ep.handle_datagram(now, addr, from(id), &mut craft(id, 1, 1200));
+        }
+        while let Some(t) = ep.poll_transmit(now, &mut buf) {
+            let d = buf[..t.len].to_vec();
+            assert_eq!(
+                d[0], RETRY_FIRST,
+                "only retries leave: the forgeries sent no whole message"
+            );
+            // The retry names the id the dialer chose as its source id.
+            let (h, _) = LongHeader::parse(&d).unwrap();
+            let id = u64::from_be_bytes(h.scid.as_bytes().try_into().unwrap());
+            out.push((t.remote, id, d));
+        }
+    }
+    out
+}
+
+/// The forged full Initial for `id` again, behind its retry.
+fn behind(retry: &[u8], id: u64) -> Vec<u8> {
+    let mut d = retry.to_vec();
+    d.extend(craft(id, 1, 1200));
+    d
+}
+
+#[test]
+fn a_full_token_bound_refuses_the_next_token_and_leaves_room_for_a_resumption_and_a_ticketless_flight() {
+    big_stack(|| {
+        // A dialer that holds a ticket, and 256 forged Initials in the cap; 20 s on they still hold it (30 s).
+        let mut d = Duo::with_full_cap();
+        d.net.run_for(20 * SEC_NS);
+        let now = d.net.now;
+        let over = MAX_TOKEN_HALF_OPEN as u64 + 1;
+        let tokens = retries_for(&mut d.srv, d.addr, now, 5000..5000 + over, |i| {
+            ([10, 1, (i >> 8) as u8, i as u8], 9).into()
+        });
+        assert_eq!(tokens.len() as u64, over, "every flight the cap refused got a retry");
+        for (from, id, retry) in &tokens {
+            d.srv.handle_datagram(now, d.addr, *from, &mut behind(retry, *id));
+        }
+        let ns = d.srv.node_stats();
+        assert_eq!(
+            (ns.half_open, ns.token_half_open, ns.token_admitted, ns.token_refused),
+            (MAX_HALF_OPEN, MAX_TOKEN_HALF_OPEN, MAX_TOKEN_HALF_OPEN as u64, 1),
+            "the token bound admits {MAX_TOKEN_HALF_OPEN} and refuses the next"
+        );
+        assert_eq!(ns.retries_waiting, 0, "a token flight past the bound got a new retry");
+        // A flight the cap refuses while the token bound is full gets no retry either: its token could not open.
+        feed(&mut d.srv, d.addr, now, 7000, craft(7000, 1, 1200));
+        assert_eq!(d.srv.node_stats().retries_waiting, 0);
+        // The resumption still finds its place: neither bound counts it.
+        let _ = decisions(&mut d.srv);
+        d.dial();
+        assert_eq!(
+            decisions(&mut d.srv),
+            [(true, true, false)],
+            "the resumption is admitted"
+        );
+        // Once the forged Initials end (30 s), a ticketless flight is admitted again, beside the token sessions.
+        d.net.run_for(11 * SEC_NS);
+        let now = d.net.now;
+        while d.srv.poll_timeout().is_some_and(|t| t <= now) {
+            d.srv.handle_timeout(now);
+        }
+        assert_eq!(d.srv.node_stats().half_open, 0);
+        feed(&mut d.srv, d.addr, now, 7001, craft(7001, 1, 1200));
+        let ns = d.srv.node_stats();
+        assert_eq!((ns.half_open, ns.token_half_open), (1, MAX_TOKEN_HALF_OPEN));
+    });
+}
+
+#[test]
+fn one_address_with_many_ids_holds_no_more_than_the_token_bound() {
+    big_stack(|| {
+        let now = 100 * SEC_NS;
+        let (mut ep, addr) = big_server(now);
+        for i in 0..MAX_HALF_OPEN as u64 {
+            feed(&mut ep, addr, now, i, craft(i + 1, 1, 1200));
+        }
+        // One host at one address asks for a token for each of many ids, then comes back behind every one.
+        let one: SocketAddr = ([10, 9, 9, 9], 9).into();
+        let extra = 40u64;
+        let tokens = retries_for(
+            &mut ep,
+            addr,
+            now,
+            5000..5000 + MAX_TOKEN_HALF_OPEN as u64 + extra,
+            |_| one,
+        );
+        assert_eq!(tokens.len() as u64, MAX_TOKEN_HALF_OPEN as u64 + extra);
+        for (from, id, retry) in &tokens {
+            ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
+        }
+        let ns = ep.node_stats();
+        assert_eq!(
+            (ns.token_half_open, ns.token_refused, ns.retries_waiting),
+            (MAX_TOKEN_HALF_OPEN, extra, 0),
+            "one address held more than the token bound"
+        );
+        assert_eq!(
+            (ns.half_open, ns.sessions),
+            (MAX_HALF_OPEN, MAX_HALF_OPEN + MAX_TOKEN_HALF_OPEN),
+            "the unauthenticated sessions are the two bounds and no more"
+        );
     });
 }

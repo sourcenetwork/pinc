@@ -10,19 +10,21 @@
 (* recorded calls of the real endpoint.                                    *)
 (*                                                                         *)
 (* The state e: slots (a function from the slot numbers, each Free or a    *)
-(* session [created, unauth, counted, life, dl]: when it was made, whether *)
-(* its peer is still unauthenticated, whether it counts against the cap,   *)
-(* how long it lives while unauthenticated (the base life, or the hold     *)
-(* once it answered as a responder: rx.rs HALF_OPEN_LIFE, HALF_OPEN_HOLD,  *)
-(* slot.rs half_open_life), and the deadline it holds in the heap, NoDl    *)
-(* for none) and count, the endpoint's counter of counted sessions. A     *)
+(* session [created, unauth, counted, tok, life, dl]: when it was made,    *)
+(* whether its peer is still unauthenticated, whether it counts against    *)
+(* the cap, whether it counts against the token bound instead (admitted    *)
+(* behind a retry token, rx.rs MAX_TOKEN_HALF_OPEN), how long it lives     *)
+(* while unauthenticated (the base life, or the hold once it answered as a *)
+(* responder: rx.rs HALF_OPEN_LIFE, HALF_OPEN_HOLD, slot.rs                *)
+(* half_open_life), and the deadline it holds in the heap, NoDl for none)  *)
+(* and count, the endpoint's counter of counted sessions. A                *)
 (* message type is its first byte: 1 a full Initial, 2 a short Initial, 6  *)
 (* a resumption Hello.                                                     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 NoDl == -1
-Free == [use |-> FALSE, created |-> 0, unauth |-> FALSE, counted |-> FALSE, life |-> 0, dl |-> NoDl]
+Free == [use |-> FALSE, created |-> 0, unauth |-> FALSE, counted |-> FALSE, tok |-> FALSE, life |-> 0, dl |-> NoDl]
 Table0(k) == [j \in 0..(k - 1) |-> Free]
 Min2(a, b) == IF a <= b THEN a ELSE b
 MinOf(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -51,20 +53,20 @@ Room(held, maxh) == held < maxh
 Offer(ring, rq) == IF ring < rq THEN ring + 1 ELSE ring
 
 \* accept: the slot becomes an unauthenticated session made now, counted unless it is exempt (a ticket or a token),
-\* living the base life
-Make(e, j, now, resume, life) ==
+\* under the token bound when tok (admitted behind a token), living the base life
+Make(e, j, now, resume, tok, life) ==
     [slots |-> [e.slots EXCEPT ![j] = [use |-> TRUE, created |-> now, unauth |-> TRUE,
-                                       counted |-> ~resume, life |-> life, dl |-> NoDl]],
+                                       counted |-> ~resume, tok |-> tok, life |-> life, dl |-> NoDl]],
      count |-> IF resume THEN e.count ELSE e.count + 1]
 \* a dial of this node (commands.rs connect): a session that is neither unauthenticated nor counted
 Dial(e, j, now, life) ==
-    [e EXCEPT !.slots[j] = [use |-> TRUE, created |-> now, unauth |-> FALSE, counted |-> FALSE, life |-> life,
-                            dl |-> NoDl]]
+    [e EXCEPT !.slots[j] = [use |-> TRUE, created |-> now, unauth |-> FALSE, counted |-> FALSE, tok |-> FALSE,
+                            life |-> life, dl |-> NoDl]]
 \* the session answered as a responder (its flight went out): it lives the hold from now on (slot.rs half_open_life)
 Answer(e, j, hold) == [e EXCEPT !.slots[j].life = hold]
-\* on_established: the peer is authenticated; a counted session leaves the count
+\* on_established: the peer is authenticated; a counted session leaves the count, one behind a token its bound
 Establish(e, j) ==
-    [slots |-> [e.slots EXCEPT ![j].unauth = FALSE, ![j].counted = FALSE],
+    [slots |-> [e.slots EXCEPT ![j].unauth = FALSE, ![j].counted = FALSE, ![j].tok = FALSE],
      count |-> IF e.slots[j].counted THEN e.count - 1 ELSE e.count]
 \* free_slot: the slot is free again; a counted session leaves the count (saturating in the code, never below 0 here)
 Release(e, j) ==
@@ -82,6 +84,8 @@ Settle(e, j, d) ==
 Dls(sl) == {sl[j].dl : j \in {x \in DOMAIN sl : sl[x].dl # NoDl}}
 Poll(sl, stalled) == IF stalled \/ Dls(sl) = {} THEN NoDl ELSE MinOf(Dls(sl))
 CountOf(sl) == Cardinality({j \in DOMAIN sl : sl[j].counted})
+\* the sessions behind a token, the endpoint's token_half_open
+TCountOf(sl) == Cardinality({j \in DOMAIN sl : sl[j].tok})
 
 \* handle_timeout: pop the earliest due deadline (the lower slot on a tie), at most k times, stopping when the event
 \* queue stalls (after cut pops); run_timer frees an expired session (expiry at now >= End + shift; shift -1: one tick

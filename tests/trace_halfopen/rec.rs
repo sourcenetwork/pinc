@@ -4,7 +4,9 @@
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 
-use pinc_core::{Answer, Command, CommandError, Event, HalfOpenSlot, Query, Reply, SessionId, TraceEvent};
+use pinc_core::{
+    Answer, Command, CommandError, Event, HalfOpenSlot, MAX_TOKEN_HALF_OPEN, Query, Reply, SessionId, TraceEvent,
+};
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Drbg, IdentityAlg, Keypair, Software};
 use pinc_security::message::{FULL_INITIAL_MIN, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
@@ -39,6 +41,8 @@ pub struct Seen {
     pub stalled_timer: u32,
     pub clock_back: u32,
     pub second_holder: u32,
+    pub token_admitted: u32,
+    pub token_refused: u32,
 }
 
 /// The host's side of the endpoint: its signing key, and the outputs written so far.
@@ -108,7 +112,7 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         for (unit, out) in [(MS_NS, &mut r.ms), (1, &mut r.ns)] {
             let _ = writeln!(
                 out,
-                r#"{{"t":"coho","run":{run},"op":"init","k":{K},"max":{MAX},"life":{},"hold":{},"full":{FULL_INITIAL_MIN},"short":{SHORT_INITIAL_MIN},"hello":{RESUME_HELLO_MIN},"holders":{HOLDERS}}}"#,
+                r#"{{"t":"coho","run":{run},"op":"init","k":{K},"max":{MAX},"tmax":{MAX_TOKEN_HALF_OPEN},"life":{},"hold":{},"full":{FULL_INITIAL_MIN},"short":{SHORT_INITIAL_MIN},"hello":{RESUME_HELLO_MIN},"holders":{HOLDERS}}}"#,
                 LIFE / unit,
                 HOLD / unit
             );
@@ -165,8 +169,8 @@ impl<const K: usize, const D: usize> Rec<K, D> {
             stalled0,
             &steps,
             &after,
-            ns0.half_open,
-            ns1.half_open,
+            (ns0.half_open, ns0.token_half_open),
+            (ns1.half_open, ns1.token_half_open),
             stalled1,
             timeout,
             dropped,
@@ -199,22 +203,23 @@ impl<const K: usize, const D: usize> Rec<K, D> {
                 let diff_s: Vec<String> = diff
                     .iter()
                     .map(|&i| match after[i] {
-                        None => format!("[{i},0,0,0,0,0,0,0]"),
+                        None => format!("[{i},0,0,0,0,0,0,0,0]"),
                         Some(s) => format!(
-                            "[{i},1,{},{},{},{},{},{}]",
+                            "[{i},1,{},{},{},{},{},{},{}]",
                             exact(s.created),
                             u8::from(s.unauth),
                             u8::from(s.counted),
                             u8::from(s.deadline.is_some()),
                             s.deadline.map_or(0, up),
-                            exact(s.life)
+                            exact(s.life),
+                            u8::from(s.token)
                         ),
                     })
                     .collect();
                 let to = timeout.map_or(String::new(), |t| up(t).to_string());
                 let _ = writeln!(
                     out,
-                    r#"{{"t":"coho","run":{},"op":"{opn}","now":{},"kind":{kind},"len":{len},"n":{},"genuine":{},"stalled0":{},"steps":[{}],"diff":[{}],"count":{},"stalled":{},"timeout":[{to}],"dropped":{dropped},"otherwise":{otherwise},"stalledIn":{stalled_in}}}"#,
+                    r#"{{"t":"coho","run":{},"op":"{opn}","now":{},"kind":{kind},"len":{len},"n":{},"genuine":{},"stalled0":{},"steps":[{}],"diff":[{}],"count":{},"tcount":{},"stalled":{},"timeout":[{to}],"dropped":{dropped},"otherwise":{otherwise},"stalledIn":{stalled_in}}}"#,
                     self.run,
                     exact(now),
                     n.unwrap_or(255).min(255),
@@ -223,6 +228,7 @@ impl<const K: usize, const D: usize> Rec<K, D> {
                     steps_s.join(","),
                     diff_s.join(","),
                     ns1.half_open,
+                    ns1.token_half_open,
                     u8::from(stalled1)
                 );
             }
@@ -240,8 +246,8 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         stalled0: bool,
         steps: &[[u64; 6]],
         after: &[Option<HalfOpenSlot>],
-        count0: usize,
-        count: usize,
+        (count0, tcount0): (usize, usize),
+        (count, tcount): (usize, usize),
         stalled: bool,
         timeout: Option<u64>,
         dropped: u64,
@@ -253,9 +259,22 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         let counted = after.iter().flatten().filter(|s| s.counted).count();
         assert_eq!(count, counted, "the count is not the number of counted sessions");
         assert!(count <= MAX, "the count passed the cap");
+        let tokened = after.iter().flatten().filter(|s| s.token).count();
+        assert_eq!(
+            tcount, tokened,
+            "the token count is not the number of sessions behind tokens"
+        );
+        assert!(
+            tcount <= MAX_TOKEN_HALF_OPEN,
+            "the sessions behind tokens passed their bound"
+        );
         self.seen.cap_reached += u32::from(count == MAX && count0 < MAX);
         for s in after.iter().flatten() {
             assert!(!s.counted || s.unauth, "a counted session is authenticated");
+            assert!(
+                !s.token || (s.unauth && !s.counted),
+                "a session behind a token is authenticated or counted"
+            );
             if s.unauth {
                 assert!(
                     s.deadline.is_some_and(|d| d <= s.created + s.life + 1) && (s.life == LIFE || s.life == HOLD),
@@ -360,9 +379,10 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         };
         let [code, admitted, c, resume, room, owed] = steps[0];
         assert_eq!((code, c as usize), (0, count0), "the decision did not use the count");
-        // resume: 1 a ticket that opens, 2 a retry token that opens; either exempts the flight from the cap
+        // resume: 1 a ticket that opens, 2 a retry token that opens while the token bound has room, either exempting
+        // the flight from the cap, 3 a token that opens past that bound, exempting it from nothing
         assert!(
-            resume <= 2 && (resume != 1 || kind == 6),
+            resume <= 3 && (resume != 1 || kind == 6),
             "a resumption that is no Hello"
         );
         if let Some(e) = self.expect_resume.take() {
@@ -371,6 +391,15 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         // the cap is the code's, or half the room the host left, rounded up, when that is less; no flight is decided
         // on while the owed sessions fill the room
         let cap = MAX.min((room as usize).div_ceil(2));
+        let tcap = MAX_TOKEN_HALF_OPEN.min(room as usize / 4);
+        assert!(
+            resume != 2 || tcount0 < tcap,
+            "a token exempted a flight past the token bound"
+        );
+        assert!(
+            resume != 3 || tcount0 >= tcap,
+            "a token that opened did not exempt a flight below the token bound"
+        );
         let open = owed < room;
         if admitted >= 2 {
             // answered with a reject or dropped, without a session: a short Initial or a Hello at its floor or more, no
@@ -395,7 +424,7 @@ impl<const K: usize, const D: usize> Rec<K, D> {
             self.seen.dropped_first += u32::from(admitted == 3);
             return;
         }
-        let want = len >= f && open && (resume != 0 || count0 < cap);
+        let want = len >= f && open && (resume == 1 || resume == 2 || count0 < cap);
         assert_eq!(admitted == 1, want, "the admission differs from the rule");
         if admitted == 0 {
             assert!(steps.len() == 1 && !changed, "a refused first flight changed the table");
@@ -404,18 +433,25 @@ impl<const K: usize, const D: usize> Rec<K, D> {
             self.seen.refused_cap += u32::from(len >= f && open && count0 == MAX);
             self.seen.refused_half += u32::from(len >= f && open && count0 >= cap && cap < MAX);
             self.seen.hello_refused_at_cap += u32::from(len >= f && open && count0 == MAX && kind == 6);
+            self.seen.token_refused += u32::from(resume == 3);
             return;
         }
         self.seen.admitted_at_floor += u32::from(len == f);
         self.seen.resume_at_cap += u32::from(resume == 1 && count0 == MAX);
+        self.seen.token_admitted += u32::from(resume == 2);
         if let Some([1, i, 0, ..]) = steps.get(1) {
             let i = *i as usize;
             assert!(before[i].is_none());
             if let Some(s) = after[i].filter(|_| !has(4, i)) {
                 // a resumption may be established by its Hello alone, in the same call
                 assert_eq!(
-                    (s.created, s.unauth, s.counted),
-                    (now, !has(2, i), resume == 0 && !has(2, i))
+                    (s.created, s.unauth, s.counted, s.token),
+                    (
+                        now,
+                        !has(2, i),
+                        (resume == 0 || resume == 3) && !has(2, i),
+                        resume == 2 && !has(2, i)
+                    )
                 );
             }
             self.seen.left_uncounted_by_est += u32::from(resume == 1 && has(2, i));
@@ -566,4 +602,6 @@ pub fn add(a: &mut Seen, b: &Seen) {
     a.stalled_timer += b.stalled_timer;
     a.clock_back += b.clock_back;
     a.second_holder += b.second_holder;
+    a.token_admitted += b.token_admitted;
+    a.token_refused += b.token_refused;
 }

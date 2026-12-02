@@ -543,6 +543,8 @@ par witness_tlc halfopen_ring HalfOpen HalfOpen_ring RingBound
 par witness_tlc halfopen_tokreach HalfOpen HalfOpen_tokreach NoTokenAtCap
 par run_tlc halfopen_retryroom HalfOpen HalfOpen_retryroom
 par witness_tlc halfopen_retrynoroom HalfOpen HalfOpen_retrynoroom HeldRight
+par run_tlc halfopen_tokroom HalfOpen HalfOpen_tokroom
+par witness_tlc halfopen_notokcap HalfOpen HalfOpen_notokcap UnauthTotal
 par run_tlc hdr_body HdrBody HdrBody
 par witness_tlc hdr_body_room HdrBody HdrBody_room RoomAny
 par witness_tlc hdr_body_trim HdrBody HdrBody_trim PastRefused

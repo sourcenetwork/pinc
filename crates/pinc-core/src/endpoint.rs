@@ -153,6 +153,7 @@ pub(crate) struct Counters {
     pub(crate) retries_sent: u64,
     pub(crate) retries_dropped: u64,
     pub(crate) token_admitted: u64,
+    pub(crate) token_refused: u64,
 }
 
 /// The endpoint; see the module docs.
@@ -192,6 +193,8 @@ pub struct Endpoint<
     pub(crate) free: u32,
     pub(crate) live: usize,
     pub(crate) half_open: usize,
+    /// Unauthenticated sessions admitted behind a retry token (`Meta::token`), under their own bound.
+    pub(crate) token_half_open: usize,
     pub(crate) demux: Table<ConnId, u32, D>,
     pub(crate) by_peer: Table<NodeId, u32, K>,
     /// The remote address of each session whose active path is validated and direct, to its slot (`Meta::route`).
@@ -490,6 +493,7 @@ ep_impl! {
             free,
             live: 0,
             half_open: 0,
+            token_half_open: 0,
             demux: Table::new(seed ^ 0x01),
             by_peer: Table::new(seed ^ 0x02),
             by_route: Table::new(seed ^ 0x0C),
@@ -669,6 +673,8 @@ ep_impl! {
             retries_waiting: self.retries.waiting(),
             retries_dropped: self.counters.retries_dropped,
             token_admitted: self.counters.token_admitted,
+            token_half_open: self.token_half_open,
+            token_refused: self.counters.token_refused,
         }
     }
 
@@ -894,6 +900,10 @@ ep_impl! {
         if slot.m.half_open {
             self.half_open = self.half_open.saturating_sub(1);
             slot.m.half_open = false;
+        }
+        if slot.m.token {
+            self.token_half_open = self.token_half_open.saturating_sub(1);
+            slot.m.token = false;
         }
         if slot.m.owed {
             self.owed = self.owed.saturating_sub(1);

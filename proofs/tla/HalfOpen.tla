@@ -107,10 +107,20 @@
 (* may carry, {"none"} in the configs before the tokens, which then check  *)
 (* what they did), and ring the retries waiting to be sent, at most RQ.    *)
 (* Checked as well:                                                        *)
-(*  - a session made by a resumption or behind a retry token is not        *)
-(*    counted; only a Hello whose ticket opens or a flight behind a token  *)
-(*    that opens passes a full cap, a forged token does not (TokenRight,   *)
+(*  - a session made by a resumption is not counted, nor is one behind a   *)
+(*    retry token, which counts against the token bound (tok) instead;     *)
+(*    only a Hello whose ticket opens or a flight behind a token that      *)
+(*    opens passes a full cap, a forged token does not (TokenRight,        *)
 (*    ResumeRight);                                                        *)
+(*  - the sessions behind tokens are admitted only while fewer than        *)
+(*    TokCap hold the bound (MAX_TOKEN_HALF_OPEN, TOKMAX here, and a       *)
+(*    quarter of the room, rounded down: the room over TDIV, 4 as in the   *)
+(*    code, 1 in the configs of a room of one); a flight behind a token    *)
+(*    past it goes to the cap as any other and, refused there, gets no     *)
+(*    retry; no retry is offered while the bound is full. In all, the      *)
+(*    counted and the token sessions are at most MAX + TOKMAX, and with a  *)
+(*    room at most half of it, rounded up, and a quarter, rounded down     *)
+(*    (UnauthTotal): the rest of the room is the resumers';                *)
 (*  - a flight the cap refused, past the room and the floor, and whose id  *)
 (*    had room for another holder, is answered with a retry only while the *)
 (*    ring has room, so at most RQ wait to be sent, and the retry changes  *)
@@ -123,10 +133,13 @@
 (* ring full (HalfOpen_ring breaks RingBound). HalfOpen_tokreach is a      *)
 (* reachability witness: a flight behind a token makes a session at the    *)
 (* cap. A session behind a token is exempt from the half of the room too   *)
-(* (HalfRight reads the exemption), bounded by the room alone. A flight    *)
-(* refused for want of room gets no retry: BUG_RETRYROOM offers one all    *)
-(* the same, and HalfOpen_retrynoroom breaks HeldRight with it;            *)
-(* HalfOpen_retryroom checks Inv with tokens, a ring and a room of one.    *)
+(* (HalfRight reads the exemption): the token bound holds it.              *)
+(* BUG_NO_TOKCAP drops that bound, and HalfOpen_notokcap breaks            *)
+(* UnauthTotal with it. A flight refused for want of room gets no retry:   *)
+(* BUG_RETRYROOM offers one all the same, and HalfOpen_retrynoroom breaks  *)
+(* HeldRight with it; HalfOpen_retryroom checks Inv with tokens, a ring    *)
+(* and a room of one with a token place (TDIV = 1), HalfOpen_tokroom with  *)
+(* a room of four and the code's quarter.                                  *)
 (* Lean counterpart: proofs/lean/Pinc/CoreHalfOpen*.lean,                  *)
 (* proofs/lean/Pinc/CoreBacklog*.lean for the room, and                    *)
 (* proofs/lean/Pinc/CoreRetry*.lean for the ring and the token.            *)
@@ -134,7 +147,7 @@
 EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS K, MAX, LIFE, HOLD, FULL, SHORT, HELLO, TMAX, LENS, IDS, MAXH, BUG_LE, BUG_GE, SUPERSEDE,
           QCAP, BUG_ROOM, BUG_EST, BUG_GONE, BUG_SUB, BUG_HALF, BUG_HOLD, BUG_REJ, BUG_LATE,
-          RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING, BUG_RETRYROOM
+          RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING, BUG_RETRYROOM, TOKMAX, TDIV, BUG_NO_TOKCAP
 VARIABLES e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
           halfok, resok, rejok, genok, rs, ring, tokened, tokatcap
 \* the history flags of the half rule, of the rejected first packets and of the tokens, the slots whose session a
@@ -163,6 +176,8 @@ Init == /\ e = [slots |-> Table0(K), count |-> 0] /\ ids = [j \in Slots |-> 0] /
 \* rx.rs unrouted: the counted sessions may hold at most half of the room, rounded up, and never more than MAX (under
 \* BUG_HALF, the rule before, the whole room: MAX alone bounds them)
 HalfCap == IF Limited /\ ~BUG_HALF /\ Half(QCAP - q) < MAX THEN Half(QCAP - q) ELSE MAX
+\* rx.rs unrouted: the sessions behind tokens hold at most TOKMAX and a quarter of the room, rounded down
+TokCap == IF Limited THEN Min2(TOKMAX, (QCAP - q) \div TDIV) ELSE TOKMAX
 AdmitM(count, kind, len, resume) ==
     IF BUG_LE THEN len >= Floor(kind, FULL, SHORT, HELLO) /\ (resume \/ count <= MAX)
     ELSE Admit(count, kind, len, resume, HalfCap, FULL, SHORT, HELLO)
@@ -205,24 +220,29 @@ Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOL
            ids0 == [k \in Slots |-> IF k \in gone0 THEN 0 ELSE ids[k]]
            held == Cardinality(Holders(x) \ gone0)
            room == ~stalled /\ First(kind) /\ Open
-           \* rx.rs: a token is looked at only for a flight that met its floor and no ticket exempts
-           token == ~resume /\ len >= Floor(kind, FULL, SHORT, HELLO)
-                    /\ (IF BUG_ANY_TOKEN THEN tok # "none" ELSE tok = "valid")
+           \* rx.rs: a token is looked at only for a flight that met its floor and no ticket exempts; it exempts the
+           \* flight while the token bound has room (under BUG_NO_TOKCAP always)
+           tokopen == ~resume /\ len >= Floor(kind, FULL, SHORT, HELLO)
+                      /\ (IF BUG_ANY_TOKEN THEN tok # "none" ELSE tok = "valid")
+           tokroom == BUG_NO_TOKCAP \/ TCountOf(e0.slots) < TokCap
+           token == tokopen /\ tokroom
            exempt == resume \/ token
            through == /\ room
                       /\ BUG_REJ \/ ~rej
                       /\ IF SUPERSEDE THEN held = 0 ELSE RoomM(held)
            adm == through /\ AdmitM(e0.count, kind, len, exempt)
-           \* refused by the cap alone, past the room and the floor: a retry is offered (under BUG_RETRYROOM also to a
-           \* flight refused for want of room)
+           \* refused by the cap alone, past the room and the floor, with no token that opened and room in the token
+           \* bound: a retry is offered (under BUG_RETRYROOM also to a flight refused for want of room)
            capped == /\ \/ through
                         \/ (BUG_RETRYROOM /\ ~stalled /\ First(kind) /\ (BUG_REJ \/ ~rej)
                             /\ (IF SUPERSEDE THEN held = 0 ELSE RoomM(held)))
-                     /\ len >= Floor(kind, FULL, SHORT, HELLO) /\ ~adm
+                     /\ len >= Floor(kind, FULL, SHORT, HELLO) /\ ~adm /\ ~tokopen /\ tokroom
            free == {k \in Slots : ~e0.slots[k].use}
            made == adm /\ alpn /\ ~fail /\ free # {}
            j == MinOf(free)
-       IN /\ e' = IF made THEN Settle(Make(e0, j, t, IF BUG_TOKEN_COUNTED THEN resume ELSE exempt, LIFE), j, d)
+       IN /\ e' = IF made
+                  THEN Settle(Make(e0, j, t, IF BUG_TOKEN_COUNTED THEN resume ELSE exempt,
+                                   token /\ ~BUG_TOKEN_COUNTED, LIFE), j, d)
                   ELSE e0
           /\ ids' = IF made THEN [ids0 EXCEPT ![j] = x] ELSE ids0
           /\ refused' = (refused /\ (made \/ e' = e))
@@ -374,6 +394,15 @@ HeldBound == /\ \A j \in Slots : ~e.slots[j].use => ids[j] = 0
 HeldRight == heldok
 TokenRight == tokened
 RingBound == ring <= RQ
+\* the unauthenticated sessions that are not resumptions: counted, or behind a token
+Unresumed == {j \in Slots : e.slots[j].counted \/ e.slots[j].tok}
+\* how many unauthenticated sessions an endpoint holds in all: at most TOKMAX behind tokens, at most MAX + TOKMAX
+\* counted or behind tokens, and with a room at most half of it, rounded up, and a quarter of it, rounded down (the
+\* resumptions are held by the room alone: Placed); a token session is unauthenticated and not counted
+UnauthTotal == /\ TCountOf(e.slots) <= TOKMAX
+               /\ Cardinality(Unresumed) <= MAX + TOKMAX
+               /\ Limited /\ ~BUG_LE /\ ~BUG_HALF => Cardinality(Unresumed) <= Half(QCAP) + QCAP \div TDIV
+               /\ \A j \in Slots : e.slots[j].tok => e.slots[j].use /\ e.slots[j].unauth /\ ~e.slots[j].counted
 Placed == q + Cardinality(pend) + gone <= QCAP \/ ~Limited
 OwedExact == ow = pend /\ \A j \in ow : e.slots[j].use
 NoBusy == ~busy
@@ -384,7 +413,7 @@ RejectedRight == rejok
 GenuineServed == genok
 Inv == Capped /\ Exact /\ Shape /\ DeadlineBound /\ PollBound /\ RefusedRight /\ LeftRight /\ TimerRight /\ ResumeRight
        /\ HolderKept /\ HeldBound /\ HeldRight /\ Placed /\ OwedExact /\ NoBusy /\ HalfRight /\ HalfRoom /\ ResumeOpen
-       /\ RejectedRight /\ GenuineServed /\ TokenRight /\ RingBound
+       /\ RejectedRight /\ GenuineServed /\ TokenRight /\ RingBound /\ UnauthTotal
 
 \* reachability witnesses: a resumption is admitted while the count is at the cap; an id gets MAXH holders; a first
 \* flight is refused for want of room

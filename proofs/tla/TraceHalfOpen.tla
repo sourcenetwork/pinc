@@ -25,7 +25,12 @@
 (* the hold once it answered, never shorter than before. The cap a first   *)
 (* flight meets is the smaller of the code's and half the room, rounded    *)
 (* up, and no flight starts a session while the owed sessions fill the     *)
-(* room. A first packet the responder would only reject, or not answer at  *)
+(* room. A retry token that opens exempts a flight from the cap only while *)
+(* the sessions behind tokens are fewer than their bound (tmax, or a       *)
+(* quarter of the room, rounded down, when that is less); past it the      *)
+(* flight meets the cap as any other, and the sessions behind tokens are   *)
+(* the recorded ones, at most the bound, unauthenticated and not counted.  *)
+(* A first packet the responder would only reject, or not answer at        *)
 (* all, is recorded as decided without a session: answered with a reject   *)
 (* because its prekey or ticket is not held (admitted 2) or dropped        *)
 (* without an answer (admitted 3), only a short Initial or a Hello of the  *)
@@ -54,10 +59,11 @@ INSTANCE HalfOpenOps
 Trace == ndJsonDeserialize(IOEnv.PINC_TRACE_DIR \o "/halfopen.ndjson")
 Ev == Trace[i]
 
-\* a recorded slot: <<slot, in use, created, unauthenticated, counted, has a deadline, the deadline, its life>>
+\* a recorded slot: <<slot, in use, created, unauthenticated, counted, has a deadline, the deadline, its life, behind a
+\* token>>
 SlotOf(r) == IF r[2] = 0 THEN Free
-             ELSE [use |-> TRUE, created |-> r[3], unauth |-> r[4] = 1, counted |-> r[5] = 1, life |-> r[8],
-                   dl |-> IF r[6] = 1 THEN r[7] ELSE NoDl]
+             ELSE [use |-> TRUE, created |-> r[3], unauth |-> r[4] = 1, counted |-> r[5] = 1, tok |-> r[9] = 1,
+                   life |-> r[8], dl |-> IF r[6] = 1 THEN r[7] ELSE NoDl]
 \* the slots after the call: the recorded changes over the slots before it
 After(sl, diff) == [j \in DOMAIN sl |->
                       IF \E k \in DOMAIN diff : diff[k][1] = j
@@ -66,12 +72,15 @@ After(sl, diff) == [j \in DOMAIN sl |->
 Bare(s) == [s EXCEPT !.dl = NoDl, !.life = 0]
 \* the cap the counted sessions meet: the code's, or half the room the host left, rounded up, when that is less
 HalfCapOf(max, room) == IF Half(room) < max THEN Half(room) ELSE max
+\* the bound the sessions behind tokens meet: the code's, or a quarter of the room, rounded down, when that is less
+TokCapOf(tmax, room) == IF room \div 4 < tmax THEN room \div 4 ELSE tmax
 
 \* the decisions of one call, in the order the endpoint recorded them, from the state before it: st = [e, ok, adm],
 \* adm the last admission <<admitted, exempt>> (<<>> once a session took it); a step is <<code, a, b, c, d, f>>: 0 an
 \* admission <<0, admitted, count, resume, room, owed>> (admitted 1 made a session, 0 was refused, 2 was answered with a
-\* reject without a session, 3 was dropped; resume 1 a ticket that opens, 2 a retry token that opens, either exempting
-\* it from the cap; Ev.n sessions held the datagram's id), 1 a session made in slot a (b = 1 for a dial), 2
+\* reject without a session, 3 was dropped; resume 1 a ticket that opens, 2 a retry token that opens while the token
+\* bound has room, either exempting it from the cap, 3 a token that opens past that bound, exempting it from nothing;
+\* Ev.n sessions held the datagram's id), 1 a session made in slot a (b = 1 for a dial), 2
 \* established, 3 expired, 4 freed
 RECURSIVE Fold(_, _, _)
 Fold(st, steps, k) ==
@@ -80,11 +89,14 @@ Fold(st, steps, k) ==
              x == st.e
              j == s[2]
              nxt == CASE s[1] = 0 ->
-                          [e |-> x, adm |-> <<s[2], IF s[4] > 0 THEN 1 ELSE 0>>,
+                          [e |-> x, adm |-> <<s[2], s[4]>>,
                            ok |-> /\ st.ok /\ Ev.op = "dgram" /\ First(Ev.kind) /\ s[3] = x.count
                                   /\ Room(Ev.n, p.holders)
                                   /\ (s[4] = 1 => Ev.kind = 6)
-                                  /\ s[2] \in 0..3 /\ s[4] \in 0..2
+                                  /\ s[2] \in 0..3 /\ s[4] \in 0..3
+                                  \* a token exempts the flight exactly while the token bound has room
+                                  /\ (s[4] = 2 => TCountOf(x.slots) < TokCapOf(p.tmax, s[5]))
+                                  /\ (s[4] = 3 => TCountOf(x.slots) >= TokCapOf(p.tmax, s[5]))
                                   \* a first packet answered with a reject or dropped, without a session, is a short
                                   \* Initial or a Hello of the floor's size or more that finds room to be decided on, no
                                   \* resumption, and not one the test sent as a genuine dialer does while no session
@@ -93,15 +105,16 @@ Fold(st, steps, k) ==
                                                   /\ Ev.len >= Floor(Ev.kind, p.full, p.short, p.hello)
                                                   /\ (Ev.genuine = 0 \/ Ev.n > 0))
                                   /\ (s[2] < 2 => (s[2] = 1) = (s[6] < s[5]
-                                          /\ Admit(x.count, Ev.kind, Ev.len, s[4] > 0, HalfCapOf(p.max, s[5]),
+                                          /\ Admit(x.count, Ev.kind, Ev.len, s[4] \in {1, 2}, HalfCapOf(p.max, s[5]),
                                                    p.full, p.short, p.hello)))]
                       [] s[1] = 1 /\ s[3] = 1 ->
                           [e |-> Dial(x, j, Ev.now, p.life), adm |-> st.adm,
                            ok |-> st.ok /\ j \in DOMAIN x.slots /\ ~x.slots[j].use]
                       [] s[1] = 1 ->
-                          [e |-> Make(x, j, Ev.now, st.adm = <<1, 1>>, p.life), adm |-> <<>>,
-                           ok |-> /\ st.ok /\ j \in DOMAIN x.slots /\ ~x.slots[j].use
-                                  /\ st.adm \in {<<1, 0>>, <<1, 1>>}]
+                          LET r == IF st.adm = <<>> THEN 0 ELSE st.adm[2]
+                          IN [e |-> Make(x, j, Ev.now, r \in {1, 2}, r = 2, p.life), adm |-> <<>>,
+                              ok |-> /\ st.ok /\ j \in DOMAIN x.slots /\ ~x.slots[j].use
+                                     /\ st.adm \in {<<1, a>> : a \in 0..3}]
                       [] s[1] = 2 ->
                           [e |-> Establish(x, j), adm |-> st.adm, ok |-> st.ok /\ j \in DOMAIN x.slots /\ x.slots[j].use]
                       [] s[1] = 3 ->
@@ -116,7 +129,7 @@ Fold(st, steps, k) ==
 
 InitEv == /\ Ev.op = "init"
           /\ p' = [k |-> Ev.k, max |-> Ev.max, life |-> Ev.life, hold |-> Ev.hold, full |-> Ev.full,
-                   short |-> Ev.short, hello |-> Ev.hello, holders |-> Ev.holders]
+                   short |-> Ev.short, hello |-> Ev.hello, holders |-> Ev.holders, tmax |-> Ev.tmax]
           /\ e' = [slots |-> Table0(Ev.k), count |-> 0]
 
 \* TLC evaluates a LET value again at each of its uses in a step: the \E over a one-value set takes the steps'
@@ -136,6 +149,7 @@ CallEv ==
                                             /\ (e.slots[j].use /\ e.slots[j].created = sl[j].created
                                                   => sl[j].life >= e.slots[j].life)
           /\ st.e.count = Ev.count
+          /\ TCountOf(sl) = Ev.tcount
           /\ e' = [slots |-> sl, count |-> Ev.count]
           \* poll_timeout is the earliest deadline, none while the event queue is stalled
           /\ timeout = Poll(sl, Ev.stalled = 1)
@@ -164,7 +178,8 @@ CallEv ==
           /\ UNCHANGED p
 
 Init == /\ i = 1 /\ e = [slots |-> Table0(1), count |-> 0]
-        /\ p = [k |-> 1, max |-> 0, life |-> 0, hold |-> 0, full |-> 0, short |-> 0, hello |-> 0, holders |-> 0]
+        /\ p = [k |-> 1, max |-> 0, life |-> 0, hold |-> 0, full |-> 0, short |-> 0, hello |-> 0, holders |-> 0,
+                tmax |-> 0]
 Step == /\ i <= Len(Trace) /\ Ev.t = "coho" /\ (InitEv \/ CallEv) /\ i' = i + 1
 Finished == i > Len(Trace) /\ UNCHANGED vars
 TNext == Step \/ Finished
@@ -173,9 +188,11 @@ TraceSpec == Init /\ [][TNext]_vars
 \* the count is at most the cap and is the number of counted sessions; a counted session is unauthenticated; a free slot
 \* holds nothing; an unauthenticated session's deadline is at most its end
 Inv == /\ e.count <= p.max
+       /\ TCountOf(e.slots) <= p.tmax
        /\ e.count = CountOf(e.slots)
        /\ \A j \in DOMAIN e.slots :
             /\ e.slots[j].counted => e.slots[j].unauth /\ e.slots[j].use
+            /\ e.slots[j].tok => e.slots[j].unauth /\ e.slots[j].use /\ ~e.slots[j].counted
             /\ ~e.slots[j].use => e.slots[j] = Free
             /\ e.slots[j].use /\ e.slots[j].unauth => e.slots[j].dl # NoDl /\ e.slots[j].dl <= End(e.slots[j])
 \* the end check (TraceEnd.tla): some behaviour consumed every line of a trace that has one
