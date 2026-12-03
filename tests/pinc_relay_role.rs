@@ -228,6 +228,18 @@ fn relay_endpoint(
     accepted: Receiver<(Pipe, CarrierKind)>,
     store: MemStore,
 ) -> Endpoint<impl Hosted> {
+    relay_endpoint_with(net, at, accepted, store, pinc::AllowAll, None)
+}
+
+/// As [`relay_endpoint`], with the access hook `hook`, which may hold a member's hub session for `hold`.
+fn relay_endpoint_with<A: pinc::Admission + 'static>(
+    net: Rc<Net>,
+    at: SocketAddr,
+    accepted: Receiver<(Pipe, CarrierKind)>,
+    store: MemStore,
+    hook: A,
+    hold: Option<Duration>,
+) -> Endpoint<impl Hosted> {
     let rx = net.attach(at);
     let n = net;
     let carriers = CarrierFns::new(
@@ -254,10 +266,12 @@ fn relay_endpoint(
         },
         async |_p: Pipe| {},
     );
-    pinc_common::builder()
-        .seed(&[0x70; 32])
-        .unwrap()
-        .hub()
+    let hub = pinc_common::builder().seed(&[0x70; 32]).unwrap().hub();
+    let hub = match hold {
+        Some(bound) => hub.admission_hold(bound),
+        None => hub,
+    };
+    hub.acp(hook)
         .local_addr(at)
         .relay_role(RelayHost::builder().store(store), carriers)
         .build(
@@ -866,4 +880,98 @@ async fn a_record_names_the_relay_the_member_is_homed_on_and_a_refused_call_uses
         .try_into()
         .unwrap();
     assert!(rec.seq <= now_ms, "{} ran ahead of the clock {now_ms}", rec.seq);
+}
+
+/// The relay's hook: `held` may use every protocol but the hub's once `proven` is set, and its hub session is held
+/// until then; everyone else is admitted.
+struct Proof {
+    held: NodeId,
+    proven: Rc<Cell<bool>>,
+}
+
+impl pinc::Admission for Proof {
+    fn admit(&self, peer: &NodeId, alpn: &[u8], _dir: pinc::Direction) -> bool {
+        *peer != self.held || alpn != pinc_node::HUB_ALPN || self.proven.get()
+    }
+
+    fn hold(&self, peer: &NodeId) -> bool {
+        *peer == self.held
+    }
+}
+
+#[nuclei::test]
+async fn the_relay_role_takes_a_held_member_only_once_the_hook_admits_it() {
+    let net = Net::new();
+    let (to_relay, accepted) = unbounded();
+    let a_id = pinc::Identity::from_seed(&[1; 32]).unwrap().node_id();
+    let proven = Rc::new(Cell::new(false));
+    let hook = Proof {
+        held: a_id,
+        proven: Rc::clone(&proven),
+    };
+    let hold = Some(Duration::from_secs(60));
+    let relay = relay_endpoint_with(Rc::clone(&net), addr(RELAY_ADDR), accepted, MemStore::new(), hook, hold);
+    let known = Relay::new(relay.id()).with_udp(addr(RELAY_ADDR));
+    // No carriers: the members reach the relay by UDP only, so the relay reaches A only over A's hub session.
+    let a = member_with(
+        Rc::clone(&net),
+        addr(A_ADDR),
+        1,
+        known,
+        to_relay.clone(),
+        Rc::new(Cell::new(false)),
+        NoDiscovery,
+    );
+    let b = member_with(
+        Rc::clone(&net),
+        addr(B_ADDR),
+        2,
+        known,
+        to_relay,
+        Rc::new(Cell::new(false)),
+        NoDiscovery,
+    );
+    drive(&relay);
+    drive(&a);
+    drive(&b);
+    let server = a.clone();
+    nuclei::spawn_local(async move {
+        while let Some(i) = server.accept().await {
+            nuclei::spawn_local(serve_conn(i.into_connection())).detach();
+        }
+    })
+    .detach();
+    within(120, async {
+        let r = relay.clone();
+        eventually(60, "B's hub session is the relay's member", || {
+            let r = r.clone();
+            async move { r.relay_stats().is_some_and(|s| s.hub_sessions >= 1) }
+        })
+        .await;
+        // A's hub session is up and held: the relay reaches A over it, and has not taken A as a member.
+        let conn = relay
+            .connect(a_id, ECHO)
+            .await
+            .expect("the relay reaches the held member");
+        let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+        tx.write_all(b"held").await.unwrap();
+        let mut back = [0u8; 4];
+        rx.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"held");
+        assert_eq!(
+            relay.relay_stats().unwrap().hub_sessions,
+            1,
+            "the relay took the held member"
+        );
+
+        proven.set(true);
+        relay.admission_changed(&a_id);
+        let r = relay.clone();
+        eventually(30, "A's hub session is the relay's member once admitted", || {
+            let r = r.clone();
+            async move { r.relay_stats().is_some_and(|s| s.hub_sessions == 2) }
+        })
+        .await;
+    })
+    .await;
 }

@@ -709,6 +709,10 @@ name = "pinc_topics"
 path = "pinc_topics.rs"
 
 [[test]]
+name = "pinc_hold"
+path = "pinc_hold.rs"
+
+[[test]]
 name = "pinc_relay_role"
 path = "pinc_relay_role.rs"
 

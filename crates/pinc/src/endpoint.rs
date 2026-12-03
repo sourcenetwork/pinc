@@ -88,6 +88,7 @@ impl Pinc {
             hub: false,
             connected_topics: false,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            admission_hold: None,
             port_mapping: PortMapping::OFF,
             role: (),
             platform,
@@ -114,6 +115,7 @@ pub struct Builder<S = SoftwareStore, D = NoDiscovery, A = AllowAll, C = NoCarri
     hub: bool,
     connected_topics: bool,
     connect_timeout: Duration,
+    admission_hold: Option<Duration>,
     port_mapping: PortMapping,
     role: Q,
     platform: Pf,
@@ -166,6 +168,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             hub: self.hub,
             connected_topics: self.connected_topics,
             connect_timeout: self.connect_timeout,
+            admission_hold: self.admission_hold,
             port_mapping: self.port_mapping,
             role: self.role,
             platform: self.platform,
@@ -238,6 +241,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             hub: self.hub,
             connected_topics: self.connected_topics,
             connect_timeout: self.connect_timeout,
+            admission_hold: self.admission_hold,
             port_mapping: self.port_mapping,
             role: self.role,
             platform: self.platform,
@@ -261,6 +265,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             hub: self.hub,
             connected_topics: self.connected_topics,
             connect_timeout: self.connect_timeout,
+            admission_hold: self.admission_hold,
             port_mapping: self.port_mapping,
             role: self.role,
             platform: self.platform,
@@ -272,6 +277,18 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
     #[must_use]
     pub const fn connect_timeout(mut self, wait: Duration) -> Self {
         self.connect_timeout = wait;
+        self
+    }
+
+    /// On a hub, let the access hook hold a member's hub session for up to `bound` instead of refusing it (see
+    /// [`Admission::hold`]): the member's session stays up while the host checks it, and
+    /// [`Endpoint::admission_changed`] admits it the moment the hook does. A session still held when `bound` runs out
+    /// closes with [`DENIED`](crate::DENIED). Off by default: the hook is then never asked to hold. Keep `bound` within
+    /// what a member waits for its hub's first answer (about 6 s, longer on a slow path) unless the host's check also
+    /// writes to it: a member closes a hub session that stays silent longer and dials again.
+    #[must_use]
+    pub const fn admission_hold(mut self, bound: Duration) -> Self {
+        self.admission_hold = Some(bound);
         self
     }
 
@@ -325,6 +342,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             hub: self.hub,
             connected_topics: self.connected_topics,
             connect_timeout: self.connect_timeout,
+            admission_hold: self.admission_hold,
             port_mapping: self.port_mapping,
             role: self.role,
             platform: self.platform,
@@ -454,6 +472,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             hub,
             connected_topics,
             connect_timeout,
+            admission_hold,
             port_mapping,
             role,
             platform,
@@ -485,6 +504,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             connected_topics,
             relaying: <Q::Built as Role>::ON,
             connect_timeout: u64::try_from(connect_timeout.as_nanos()).unwrap_or(u64::MAX),
+            hold: admission_hold.map(|b| u64::try_from(b.as_nanos()).unwrap_or(u64::MAX)),
             port_mapping,
         };
         let core = build(cfg, T0, ns_to_ms(wall))?;
@@ -740,12 +760,17 @@ impl<H: Hosted, D: Discovery> Endpoint<H, D> {
 
     /// The access hook's answer for `peer` changed (an allowlist edit): drop the answer the endpoint cached for it, so
     /// its next session asks the hook again instead of waiting out the 30 s. A session already up asks again at its
-    /// next event, and closes if the hook now refuses.
+    /// next event, and closes if the hook now refuses. A hub session the hook held (see [`Admission::hold`]) is asked
+    /// within the call: it goes on at once if the hook admits the peer, and closes with [`DENIED`](crate::DENIED) if it
+    /// neither admits nor holds it.
     pub fn admission_changed(&self, peer: &NodeId) {
         // vertexia: called from inside the access hook the core is busy and the cached answer lasts its 30 s; call
         // it from outside the hook.
+        let now = self.0.shared.now();
         if let Some(mut core) = self.0.shared.lock() {
             core.forget_access(&peer.bytes);
+            core.recheck_held(now, peer);
+            core.kick();
         }
     }
 

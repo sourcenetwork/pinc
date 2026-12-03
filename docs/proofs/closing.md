@@ -211,4 +211,7 @@ These items are still open; they are listed so nothing is hidden:
   carrier and HTTP I/O
   (`drive/carrier_io.rs`, `drive/http_io.rs`), `mem.rs`, `host.rs`, `maps.rs`, `body.rs` and `endpoint_topics.rs`; and
   `notifyall` ([#748](https://github.com/sourcenetwork/pinc/issues/748)); its async plumbing is assumed of the host
-  ([#246](https://github.com/sourcenetwork/pinc/issues/246) (c)).
+  ([#246](https://github.com/sourcenetwork/pinc/issues/246) (c)). The hold of a member's hub session
+  ([#778](https://github.com/sourcenetwork/pinc/issues/778)) has a model (`FacadeAdmitHold.tla`) and integration tests
+  (`tests/pinc_hold.rs`, `tests/pinc_relay_role.rs`), no trace check: that the hub reads what a held member wrote
+  once the member writes after the release is tested, not proven.

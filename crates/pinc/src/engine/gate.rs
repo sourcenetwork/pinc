@@ -46,14 +46,38 @@ pub(super) fn direction(alpn: &[u8], dialing: bool) -> Direction {
 /// while one is allowed. A refusal kept for a peer does not fail a later dial the hook allows: the hook is asked for
 /// that dial. The hook must give the same answer to the same question while nothing it decides on has changed, as an
 /// answer is used for at most 30 seconds before it is asked again.
+///
+/// On a hub built with [`Builder::admission_hold`](crate::Builder::admission_hold), the hook has a third answer for a
+/// member's hub session: [`hold`](Self::hold). A held session comes up but takes no part in the hub until
+/// [`Endpoint::admission_changed`](crate::Endpoint::admission_changed) finds the peer admitted, and it closes with
+/// [`DENIED`] if the hold runs out first.
 pub trait Admit {
     /// Whether `peer` may use `alpn` in `dir`.
     fn admit(&self, peer: &NodeId, alpn: &[u8], dir: Direction) -> bool;
+
+    /// Whether to hold `peer`'s hub session rather than refuse it. Asked only on a hub built with
+    /// [`Builder::admission_hold`](crate::Builder::admission_hold), for a hub session the peer opened, when
+    /// [`admit`](Self::admit) refused `(peer, pinc/hub/3, Gossip)`. A held session stays up: the peer's other sessions
+    /// are asked as before, and a dial of another protocol to the peer rides the held session, so the host can ask the
+    /// peer for a proof over it. Nothing of the held session reaches the hub's membership, its topics or the relay role,
+    /// and the peer's topic messages stay refused. At
+    /// [`Endpoint::admission_changed`](crate::Endpoint::admission_changed) the session goes on if `admit` allows it,
+    /// waits if `hold` still holds it, and closes with [`DENIED`] otherwise; it closes with [`DENIED`] when the hold runs
+    /// out. A held peer is not refused, so it does not wait out the backoff of a refused member. The default holds
+    /// nobody.
+    fn hold(&self, peer: &NodeId) -> bool {
+        let _ = peer;
+        false
+    }
 }
 
 impl<T: Admit + ?Sized> Admit for Rc<T> {
     fn admit(&self, peer: &NodeId, alpn: &[u8], dir: Direction) -> bool {
         (**self).admit(peer, alpn, dir)
+    }
+
+    fn hold(&self, peer: &NodeId) -> bool {
+        (**self).hold(peer)
     }
 }
 
@@ -85,6 +109,11 @@ impl<A: Admit> Gate<A> {
     /// Whether `peer` may use `alpn` in `dir`: never while it is revoked, else what the host's hook says.
     pub(crate) fn admit(&self, peer: &NodeId, alpn: &[u8], dir: Direction) -> bool {
         !self.is_revoked(peer) && self.hook.admit(peer, alpn, dir)
+    }
+
+    /// Whether `peer`'s hub session is held: never while it is revoked, else what the host's hook says.
+    pub(crate) fn hold(&self, peer: &NodeId) -> bool {
+        !self.is_revoked(peer) && self.hook.hold(peer)
     }
 
     /// Bar `peer`; false when the table is full and it is not in it.
