@@ -32,6 +32,7 @@ pub(super) fn core() -> C {
         admit: AllowAll,
         max_gso: 1,
         mtu: 1500,
+        recv_buffer: 0,
         locals: vec!["127.0.0.1:1".parse().unwrap()],
         relays: Vec::new(),
         hub: false,

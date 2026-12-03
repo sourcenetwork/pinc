@@ -298,6 +298,7 @@ ep_impl! {
         buf: &mut [u8],
     ) -> Result<(), Drop> {
         let pid = self.path_id(local, remote);
+        let len = buf.len();
         let Some(slot) = self.slots.get_mut(i) else { return Err(Drop::Unroutable) };
         let Some(conn) = slot.conn.as_mut() else { return Err(Drop::Closed) };
         // Back-pressure: while the session's held events are all unrecoverable, or the host's queue is near full of
@@ -338,6 +339,10 @@ ep_impl! {
         // A source the ledger does not hold, on a session with no held path, has nothing to set: nothing is looked up.
         if self.rx_held || conn.has_held_paths() {
             conn.set_path_held(pid, self.rx_held);
+        }
+        // What the dialer sent comes off the reservation its answer took in the budget of first windows (`first.rs`).
+        if r.is_ok() {
+            self.first_arrived(i, len, now);
         }
         self.settle(i, now);
         if let Some((path, rtt)) = returned {

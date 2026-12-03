@@ -67,6 +67,11 @@ ep_impl! {
         }
         loop {
             let (q, i) = self.dirty_front()?;
+            // An answer to a first flight that the budget of first windows has no room for waits in its own list.
+            if self.first_hold(i) {
+                self.dirty_pop(q);
+                continue;
+            }
             let Some(slot) = self.slots.get_mut(i).filter(|s| s.m.in_use) else {
                 trace!(self, now, TxGone { slot: i as u64 });
                 self.dirty_pop(q);
@@ -103,6 +108,7 @@ ep_impl! {
             let segments = tx.len.div_ceil(tx.segment_size.max(1));
             self.note_sent(i, now, tx.path);
             self.dirty_rotate(q, now);
+            self.first_sent(i, now);
             self.settle_core(i, now, false);
             let Some((local, remote)) = self.path_addrs(tx.path) else {
                 self.counters.dropped_out += 1;
@@ -243,6 +249,10 @@ ep_impl! {
         let mut segments = first.len.div_ceil(seg.max(1));
         while segments < limit && first.len == seg * segments && out.len() > first.len {
             let Some((q, j)) = self.dirty_front() else { return };
+            if self.first_hold(j) {
+                self.dirty_pop(q);
+                continue;
+            }
             let Some(slot) = self.slots.get_mut(j).filter(|s| s.m.in_use) else {
                 trace!(self, now, TxGone { slot: j as u64 });
                 self.dirty_pop(q);
@@ -285,6 +295,7 @@ ep_impl! {
             let more = tx.len.div_ceil(tx.segment_size.max(1));
             self.note_sent(j, now, tx.path);
             self.dirty_rotate(q, now);
+            self.first_sent(j, now);
             self.settle_core(j, now, false);
             let same_dest = self.path_addrs(tx.path) == Some((first.local, first.remote));
             // A run of segments of the first's size, or one shorter datagram that ends the run, may join.

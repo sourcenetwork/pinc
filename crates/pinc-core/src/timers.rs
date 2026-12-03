@@ -150,6 +150,7 @@ ep_impl! {
 
     /// As [`settle`](Self::settle); `queue` says whether to put the session on the send queue.
     pub(crate) fn settle_core(&mut self, i: usize, now: u64, queue: bool) {
+        self.first_note(i, now);
         self.drain(i, now);
         // A dial is probing this session's peer and a packet came back (QUIET_PROBE): the dial rides at once
         // instead of waiting out its window. The scan is gated on the mark only a probe sets, so it costs one
@@ -327,6 +328,8 @@ ep_impl! {
                 end = Some(e);
             }
         }
+        // A reservation of the budget of first windows lapses at its time (`first.rs`).
+        note(self.first_deadline(i));
         self.heap.set(i, deadline);
         #[cfg(feature = "trace")]
         if let Some(mut r) = rec {

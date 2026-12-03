@@ -40,6 +40,18 @@ pub(crate) fn cid_delta(
 pub const HELD_EVENTS: usize = 64;
 pub(crate) const NIL: u32 = u32::MAX;
 
+/// A session's place in the budget of first windows (`Meta::first_state`). Not in it: a dialed session, one that
+/// answered before the budget saw it, or one whose budget is off.
+pub(crate) const FIRST_NONE: u8 = 0;
+/// An answer to a first flight waits for room, in the endpoint's list.
+pub(crate) const FIRST_WAIT: u8 = 1;
+/// Answered, the dialer's Finish not in yet: the session holds an initial window of the budget.
+pub(crate) const FIRST_ANSWER: u8 = 2;
+/// Established: the reservation falls with the bytes that arrive and lapses one handshake round trip later.
+pub(crate) const FIRST_WINDOW: u8 = 3;
+/// Its first window arrived or lapsed: the session holds nothing and waits for nothing.
+pub(crate) const FIRST_DONE: u8 = 4;
+
 /// Where the session is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum State {
@@ -222,6 +234,20 @@ pub(crate) struct Meta<const NP: usize> {
     /// 0 not queued for sending, else the queue (1 normal, 2 broadcast).
     pub(crate) dirty: u8,
     pub(crate) dirty_next: u32,
+    /// The bytes of the budget of first windows this session holds (`Endpoint::first_used`): the initial window its
+    /// dialer may send once answered, less what arrived since.
+    pub(crate) first: u64,
+    /// Where the session is in the budget of first windows (`FIRST_NONE` and the rest).
+    pub(crate) first_state: u8,
+    /// When the reservation was taken, and the time it lapses at the latest.
+    pub(crate) first_at: u64,
+    pub(crate) first_until: u64,
+    /// Its first flight was validated (behind an opened retry token, or a resumption): its answer may use the whole
+    /// budget and waits in the validated list.
+    pub(crate) first_val: bool,
+    /// Linked in one of the endpoint's lists of answers waiting for room in the budget (`first_next` is the next).
+    pub(crate) first_wait: bool,
+    pub(crate) first_next: u32,
     pub(crate) peer: Option<NodeId>,
     pub(crate) alpn: Option<Alpn>,
     /// The next session of the same peer.
@@ -335,6 +361,13 @@ impl<const NP: usize> Meta<NP> {
         next_free: NIL,
         dirty: 0,
         dirty_next: NIL,
+        first: 0,
+        first_state: FIRST_NONE,
+        first_at: 0,
+        first_until: 0,
+        first_val: false,
+        first_wait: false,
+        first_next: NIL,
         peer: None,
         alpn: None,
         peer_next: NIL,
@@ -405,9 +438,18 @@ impl<const NP: usize> Meta<NP> {
             self.next_free,
             self.dirty,
             self.dirty_next,
+            self.first_wait,
+            self.first_next,
         );
         *self = Self::EMPTY;
-        (self.generation, self.next_free, self.dirty, self.dirty_next) = keep;
+        (
+            self.generation,
+            self.next_free,
+            self.dirty,
+            self.dirty_next,
+            self.first_wait,
+            self.first_next,
+        ) = keep;
         self.in_use = true;
         self.client = client;
         self.created = now;

@@ -461,6 +461,12 @@ par run_tlc cc Cc Cc
 par run_tlc cc_pacer Cc Cc_pacer
 par run_tlc cc_pacer_limited Cc Cc_pacer_limited
 par witness_tlc cc_pacer_strict Cc Cc_pacer_strict PacerRateStrict
+par run_tlc first_windows FirstWindows FirstWindows
+par run_tlc first_windows_one FirstWindows FirstWindows_one
+par witness_tlc first_windows_nobudget FirstWindows FirstWindows_nobudget Budget
+par witness_tlc first_windows_nowake FirstWindows FirstWindows_nowake NoStuck
+par witness_tlc first_windows_nosplit FirstWindows FirstWindows_nosplit ValAhead
+par witness_tlc first_windows_nosplit_half FirstWindows FirstWindows_nosplit_half Half
 par run_tlc pn Pn Pn
 par run_tlc reasm Reasm Reasm
 par run_tlc early Early Early

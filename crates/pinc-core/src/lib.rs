@@ -60,6 +60,7 @@ mod commands;
 mod endpoint;
 mod events;
 mod ext_in;
+mod first;
 mod heap;
 mod iface;
 mod keepalive;
@@ -92,6 +93,7 @@ pub use endpoint::{CID_LEN, Endpoint, EndpointConfig, MAX_ALPNS, MAX_DATAGRAM, M
 pub use ext_in::EXT_BODY_MAX;
 #[cfg(feature = "trace")]
 pub use ext_in::trace::ExtInProbe;
+pub use first::{FIRST_FLOOR, FIRST_LIFE, FIRST_WINDOWS, first_windows_for};
 pub use heap::DeadlineHeap;
 pub use iface::{IfaceEvent, IfaceId};
 pub use keepalive::{

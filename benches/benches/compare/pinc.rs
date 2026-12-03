@@ -165,6 +165,8 @@ fn endpoint(sock: Handle<UdpSocket>, limits: Limits, seed: Option<&[u8; 32]>, ru
     let udp = UdpSocketState::new(UdpSockRef::from(&*sock))?;
     // As many datagrams per transmit as the system sends in one call and the endpoint's 64 KiB buffer holds.
     let batch = udp.max_gso_segments().clamp(1, 40);
+    // The receive buffer the system granted sizes the budget of first windows (pinc#427).
+    let recv_buffer = udp.recv_buffer_size(UdpSockRef::from(&*sock)).unwrap_or(0);
     let mut builder = Pinc::builder();
     if let Some(seed) = seed {
         builder = builder.seed(seed).map_err(io_err)?;
@@ -182,6 +184,7 @@ fn endpoint(sock: Handle<UdpSocket>, limits: Limits, seed: Option<&[u8; 32]>, ru
                 .unwrap_or(u16::MAX),
         )
         .batch(batch)
+        .recv_buffer(recv_buffer)
         .build_io(Net { sock, udp })
         .map_err(io_err)?;
     if run {

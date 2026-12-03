@@ -102,6 +102,12 @@ pub struct EndpointConfig {
     /// taken from its round trip. A wait of 20 s or more (the time
     /// after which a session counts as quiet) is cut to just under it.
     pub probe_window: u64,
+    /// The most bytes of initial windows a responder lets its dialers send at once (`first.rs`): it answers a first
+    /// flight only while the initial windows of the sessions it answered and has not heard out fit, and an answer that
+    /// does not fit waits for the room. [`FIRST_WINDOWS`](crate::FIRST_WINDOWS) by default; a host that knows its
+    /// socket's receive buffer sets it from that. A value below one initial window counts as one, so a session alone
+    /// is never held; 0 turns the budget off.
+    pub first_windows: u64,
 }
 
 /// The path id of entry `index` of the path table, whose entry holds `generation`.
@@ -122,6 +128,7 @@ impl EndpointConfig {
             tickets_per_session: 1,
             ticket_lifetime_s: pinc_security::tickets::DEFAULT_TICKET_LIFETIME_S,
             probe_window: 0,
+            first_windows: crate::FIRST_WINDOWS,
         }
     }
 }
@@ -154,6 +161,7 @@ pub(crate) struct Counters {
     pub(crate) retries_dropped: u64,
     pub(crate) token_admitted: u64,
     pub(crate) token_refused: u64,
+    pub(crate) first_held: u64,
 }
 
 /// The endpoint; see the module docs.
@@ -195,6 +203,14 @@ pub struct Endpoint<
     pub(crate) half_open: usize,
     /// Unauthenticated sessions admitted behind a retry token (`Meta::token`), under their own bound.
     pub(crate) token_half_open: usize,
+    /// The bytes of the budget of first windows the sessions hold (`Meta::first`, `first.rs`), and the part of them
+    /// held by answers to unvalidated first flights.
+    pub(crate) first_used: u64,
+    pub(crate) first_unval: u64,
+    /// The answers waiting for room in the budget, oldest first (`Meta::first_next`): 0 validated, 1 unvalidated. An
+    /// entry can name a slot that was freed or reused since; it is skipped.
+    pub(crate) first_head: [u32; 2],
+    pub(crate) first_tail: [u32; 2],
     pub(crate) demux: Table<ConnId, u32, D>,
     pub(crate) by_peer: Table<NodeId, u32, K>,
     /// The remote address of each session whose active path is validated and direct, to its slot (`Meta::route`).
@@ -494,6 +510,10 @@ ep_impl! {
             live: 0,
             half_open: 0,
             token_half_open: 0,
+            first_used: 0,
+            first_unval: 0,
+            first_head: [NIL; 2],
+            first_tail: [NIL; 2],
             demux: Table::new(seed ^ 0x01),
             by_peer: Table::new(seed ^ 0x02),
             by_route: Table::new(seed ^ 0x0C),
@@ -675,6 +695,8 @@ ep_impl! {
             token_admitted: self.counters.token_admitted,
             token_half_open: self.token_half_open,
             token_refused: self.counters.token_refused,
+            first_window_bytes: self.first_used,
+            first_window_held: self.counters.first_held,
         }
     }
 
@@ -905,6 +927,8 @@ ep_impl! {
             self.token_half_open = self.token_half_open.saturating_sub(1);
             slot.m.token = false;
         }
+        self.first_free(i, now);
+        let Some(slot) = self.slots.get_mut(i) else { return };
         if slot.m.owed {
             self.owed = self.owed.saturating_sub(1);
             slot.m.owed = false;

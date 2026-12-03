@@ -829,6 +829,13 @@ pub struct NodeStats {
     /// First flights behind a token that opened, refused because the sessions behind tokens filled their bound and the
     /// half-open cap was full: no new retry answers them, and the dialer resends on its own timer.
     pub token_refused: u64,
+    /// The bytes the sessions in their first window have in flight together. While two sessions or more hold some,
+    /// data leaves only within [`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows); a packet a
+    /// connection must send whatever its window (a probe, a PING, a control frame) is never held.
+    pub first_window_bytes: u64,
+    /// Times a session's data waited because its first window did not fit the room the other sessions left in that
+    /// budget (each wait ends when the room grows).
+    pub first_window_held: u64,
 }
 
 /// A peer in the round-trip table.

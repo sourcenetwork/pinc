@@ -307,6 +307,8 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `FinishResend_fixed` | FIRES 6 -> 5 |
 | `FinishResend_nocap` | FIRES 6 -> 5 |
 | `FinishResend_pto` | FIRES 6 -> 5 |
+| `FirstWindows` | SESS {1, 2, 3, 4} -> {1, 2, 3} |
+| `FirstWindows_one` | SESS {1, 2, 3, 4} -> {1, 2, 3} |
 | `Frame` | the frames: Frames (545) -> FramesQuick (177), the 130-byte payload in 7 frames instead of 81 |
 | `FramePack` | Normal -> NormalQuick (41472 -> 544 normal cases: every source together, every switch apart), Other -> OtherQuick (rooms {24, 40, 64} -> {24, 64}, ACKs 3 -> 2, streams 4 -> 3) |
 | `FramePack_built` | MAXRANGES 3 -> 2 |

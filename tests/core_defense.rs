@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use pinc_core::{
-    Answer, Command, Endpoint, EndpointConfig, Event, LEDGER_ENTRIES, MAX_HALF_OPEN, MAX_TOKEN_HALF_OPEN, Query,
-    RETRIES, Role, Slot, TraceEvent,
+    Answer, Command, Endpoint, EndpointConfig, Event, FIRST_WINDOWS, LEDGER_ENTRIES, MAX_HALF_OPEN,
+    MAX_TOKEN_HALF_OPEN, Query, RETRIES, Role, Slot, TraceEvent,
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Aead, Drbg, IdentityAlg, Keypair, Software};
@@ -474,6 +474,8 @@ struct Duo {
     addr: SocketAddr,
     host: Host,
     taken: usize,
+    /// Addresses whose datagrams from the server go nowhere, as answers to spoofed first flights do.
+    deaf: Vec<SocketAddr>,
 }
 
 impl Duo {
@@ -488,6 +490,7 @@ impl Duo {
             addr,
             host: Host::new(),
             taken: 0,
+            deaf: Vec::new(),
         }
     }
 
@@ -507,6 +510,9 @@ impl Duo {
             }
             let mut buf = vec![0u8; 65_536];
             while let Some(t) = self.srv.poll_transmit(now, &mut buf) {
+                if self.deaf.contains(&t.remote) {
+                    continue;
+                }
                 for chunk in buf[..t.len].chunks(t.segment_size) {
                     self.net.inject(t.local, t.remote, chunk.to_vec(), 0);
                 }
@@ -1336,6 +1342,67 @@ fn one_address_with_many_ids_holds_no_more_than_the_token_bound() {
             (ns.half_open, ns.sessions),
             (MAX_HALF_OPEN, MAX_HALF_OPEN + MAX_TOKEN_HALF_OPEN),
             "the unauthenticated sessions are the two bounds and no more"
+        );
+    });
+}
+
+/// Dialers whose answers go nowhere, as spoofed first flights' do: answered, they never finish.
+const FLOOD: usize = 32;
+
+/// A flood of first flights that are answered and never finished holds the unvalidated half of the budget of first
+/// windows and no more: a dialer behind a retry token and a dialer that resumes with a ticket are answered at once
+/// beside it, while the flood's answers wait their turn.
+#[test]
+fn a_flood_of_unfinished_first_flights_leaves_room_for_validated_answers() {
+    big_stack(|| {
+        let mut d = Duo::new();
+        let first = d.dial();
+        d.hang_up(first);
+        let fresh = d.net.add(3);
+        let flood: Vec<usize> = (0..FLOOD).map(|k| d.net.add(10 + k as u8)).collect();
+        d.deaf = flood.iter().map(|&k| d.net.nodes[k].addr).collect();
+        let to = d.addr;
+        let id = LocalIdentity::from_keypair(&d.host.kp, KeyHandle(1)).unwrap();
+        let now = d.net.now;
+        for &k in &flood {
+            let _ = d.net.nodes[k]
+                .connect(now, id.node_id(), ALPN_A, to, Role::Other)
+                .unwrap();
+        }
+        d.drive(2 * MS_NS);
+        let ns = d.srv.node_stats();
+        assert!(
+            ns.first_window_held >= FLOOD as u64 - 4 && ns.first_window_bytes <= FIRST_WINDOWS / 2,
+            "the flood holds the unvalidated half and waits past it: {ns:?}"
+        );
+        // The rest of the cap filled with forgeries, so a dialer without a ticket comes back behind a retry token.
+        let now = d.net.now;
+        for i in 0..(MAX_HALF_OPEN - ns.half_open) as u64 {
+            feed(&mut d.srv, d.addr, now, 1000 + i, craft(1000 + i, 1, 1200));
+        }
+        let up = |d: &Duo, k: usize| d.net.nodes[k].count(|e| matches!(e, Event::Connected { .. }));
+        let (r0, t0) = (up(&d, 0), up(&d, fresh));
+        let _ = d.net.nodes[0]
+            .connect(now, id.node_id(), ALPN_A, to, Role::Other)
+            .unwrap();
+        let _ = d.net.nodes[fresh]
+            .connect(now, id.node_id(), ALPN_A, to, Role::Other)
+            .unwrap();
+        let (mut resumed, mut token) = (None, None);
+        for _ in 0..200 {
+            d.drive(MS_NS);
+            let at = d.net.now - now;
+            resumed = resumed.or((up(&d, 0) > r0).then_some(at));
+            token = token.or((up(&d, fresh) > t0).then_some(at));
+        }
+        let ns = d.srv.node_stats();
+        assert_eq!(
+            ns.token_admitted, 1,
+            "the fresh dialer came back behind a token: {ns:?}"
+        );
+        assert!(
+            resumed.is_some_and(|t| t <= 6 * MS_NS) && token.is_some_and(|t| t <= 8 * MS_NS),
+            "validated answers wait behind the flood: resumed {resumed:?}, token {token:?}, {ns:?}"
         );
     });
 }
