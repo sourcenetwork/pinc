@@ -83,6 +83,7 @@ pub use self::stats::{Closed, Event, Reason, Stats};
 pub use self::store::{Kept, KeptRecord, MemStore, Store};
 use crate::error::{Error, Result};
 use crate::keys::Identity;
+pub use pinc_connect::relay::{Quota, Usage, Via};
 
 /// A relay. Clones are handles to the same relay.
 pub struct Relay<H: Hosted, K: KeyStore = SoftwareStore, St: Store = MemStore, A: Access = AllowAll> {
@@ -178,7 +179,8 @@ impl<K: KeyStore, St: Store, A: Access> Builder<K, St, A> {
         }
     }
 
-    /// Who may hold a carrier: asked once per carrier, after its handshake. The default admits every node.
+    /// Who may hold a carrier, and the quota each is charged against: asked once per carrier, after its handshake. The
+    /// default admits every node under the relay-wide quota.
     pub fn access<A2: Access>(self, access: A2) -> Builder<K, St, A2> {
         Builder {
             identity: self.identity,
@@ -353,5 +355,24 @@ impl<H: Hosted, K: KeyStore, St: Store, A: Access> Relay<H, K, St, A> {
             w.wake();
         }
         closed
+    }
+
+    /// Ask the access policy for `node`'s quota again ([`Access::quota`]) and charge its carrier and its hub session
+    /// against it from their next byte window; whether it has either.
+    pub fn refresh_quota(&self, node: &NodeId) -> bool {
+        self.inner.part.borrow_mut().refresh_quota(node)
+    }
+
+    /// What `node`'s session `via` (its carrier, or its hub session) relayed and the quota it is charged against.
+    pub fn member_usage(&self, node: &NodeId, via: Via) -> Option<Usage> {
+        self.inner.part.borrow().member_usage(node, via)
+    }
+
+    /// Call `f` with every open session of a member (the carriers, then the hub sessions), what it relayed and its
+    /// quota. The relay is borrowed while `f` runs: `f` may read it, not change it (`refresh_quota`, `close_carrier`).
+    pub fn for_each_member(&self, mut f: impl FnMut(&NodeId, Via, &Usage)) {
+        for (node, via, usage) in self.inner.part.borrow().members() {
+            f(node, via, &usage);
+        }
     }
 }

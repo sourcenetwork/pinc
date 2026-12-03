@@ -282,6 +282,9 @@ impl<S, K: KeyStore, A: Access> Core<S, K, A> {
                     return;
                 }
                 t.add_member(session, node);
+                let quota = self.access.quota(&node).unwrap_or(self.limits.quota);
+                // vertexia: a full table is traced and counted by the machine; the hub caps its members below it
+                let _ = self.sm.udp_opened(relay_now, &node, quota, &mut self.fx);
                 if let Ok(r) = ep.command(
                     now,
                     Command::SetRole {
@@ -295,6 +298,11 @@ impl<S, K: KeyStore, A: Access> Core<S, K, A> {
             EpEvent::Closed { session, .. } => {
                 if let Some(node) = t.remove_member(session) {
                     self.sm.udp_gone(&node);
+                    if t.members.values().any(|n| *n == node) {
+                        // the member keeps another session: it is metered again, from a new window
+                        let quota = self.access.quota(&node).unwrap_or(self.limits.quota);
+                        let _ = self.sm.udp_opened(relay_now, &node, quota, &mut self.fx);
+                    }
                     self.fx.set_direct(&node, t.remote(&*ep, &node).is_some());
                 }
             }
@@ -696,5 +704,100 @@ mod tests {
             1,
             "the node's other session was closed"
         );
+    }
+
+    /// The policy's quota of the tests: node 0xe1 is trusted with more than the relay-wide quota.
+    struct Trusting;
+
+    const TRUSTED: pinc_connect::relay::Quota = pinc_connect::relay::Quota {
+        bytes: 300,
+        window_ns: 60 * SEC,
+        session_ns: 3600 * SEC,
+    };
+
+    impl Access for Trusting {
+        fn admit(&mut self, _: &NodeId) -> bool {
+            true
+        }
+
+        fn quota(&mut self, who: &NodeId) -> Option<pinc_connect::relay::Quota> {
+            (*who == node(0xe1)).then_some(TRUSTED)
+        }
+    }
+
+    /// What a member uploads through the hub tunnel is charged against the policy's quota for it, or the relay-wide
+    /// one, and counted per member; a second session of the member keeps its counters, and the end of one of two
+    /// sessions meters the other again.
+    #[test]
+    fn a_hub_member_is_charged_for_its_tunnel_uploads_against_its_own_quota() {
+        use pinc_connect::relay::{Quota, Via};
+
+        let identity = Rc::new(RefCell::new(Identity::from_seed_with(&[7; 32], &[0; 32]).unwrap()));
+        let local: SocketAddr = "192.0.2.1:4000".parse().unwrap();
+        let limits = Limits {
+            quota: Quota { bytes: 100, ..TRUSTED },
+            ..Limits::default()
+        };
+        let mut core =
+            Core::<(), SoftwareStore, Trusting>::new(identity, Trusting, &[], limits, Some(local), T0).unwrap();
+        let (trusted, plain) = (node(0xe1), node(0xe2));
+        let alpn = pinc_security::Alpn::new(b"x").unwrap();
+        let mut ep = Stub { direct: vec![] };
+        let mut out = Vec::new();
+        for (session, node) in [(SessionId(1), trusted), (SessionId(2), plain)] {
+            let ev = EpEvent::Incoming { session, node, alpn };
+            core.hub_event(&mut ep, T0, T0, &ev, &mut out);
+        }
+        let src: SocketAddr = "198.51.100.1:9".parse().unwrap();
+        let upload = |core: &mut Core<(), SoftwareStore, Trusting>, from: NodeId, len: usize| {
+            let packet = vec![0u8; len];
+            let d = Datagram::Spu {
+                dst: node(0x77),
+                flag: 0,
+                packet: &packet,
+            };
+            let mut buf = vec![0u8; 512];
+            let n = d.encode(&mut buf).unwrap();
+            assert!(core.on_datagram(T0 + SEC, src, Some(from), &mut buf[..n]));
+        };
+        for _ in 0..3 {
+            upload(&mut core, trusted, 100);
+            upload(&mut core, plain, 100);
+        }
+        let t = core.usage(&trusted, Via::Tunnel).unwrap();
+        let p = core.usage(&plain, Via::Tunnel).unwrap();
+        assert_eq!(
+            (t.quota, t.total_bytes, t.refused),
+            (TRUSTED, 300, 0),
+            "the trusted member was refused"
+        );
+        assert_eq!(
+            (p.quota, p.total_bytes, p.refused),
+            (limits.quota, 100, 2),
+            "the relay-wide quota let more through"
+        );
+        assert_eq!(core.sm.stats().quota_drops, 2);
+
+        // a second session keeps the counters; closing one of the two meters the other again
+        let ev = EpEvent::Incoming {
+            session: SessionId(3),
+            node: plain,
+            alpn,
+        };
+        core.hub_event(&mut ep, T0 + 2 * SEC, T0 + 2 * SEC, &ev, &mut out);
+        assert_eq!(core.usage(&plain, Via::Tunnel).unwrap().total_bytes, 100);
+        let close = |session| EpEvent::Closed {
+            session,
+            reason: pinc_core::EndReason::Orphaned,
+        };
+        core.hub_event(&mut ep, T0 + 3 * SEC, T0 + 3 * SEC, &close(SessionId(2)), &mut out);
+        let p = core.usage(&plain, Via::Tunnel).unwrap();
+        assert_eq!((p.since, p.total_bytes), (T0 + 3 * SEC, 0));
+        core.hub_event(&mut ep, T0 + 4 * SEC, T0 + 4 * SEC, &close(SessionId(3)), &mut out);
+        assert!(
+            core.usage(&plain, Via::Tunnel).is_none(),
+            "a member with no session kept its meter"
+        );
+        assert_eq!(core.members().count(), 1);
     }
 }

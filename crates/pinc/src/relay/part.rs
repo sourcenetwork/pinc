@@ -29,6 +29,7 @@ use core::cell::RefCell;
 use core::net::SocketAddr;
 use core::task::{Context, Poll};
 
+use pinc_connect::relay::{Usage, Via};
 use pinc_crypto::NodeId;
 use pinc_keystore::{KeyStore, SoftwareStore};
 use pinc_node::Ep;
@@ -293,6 +294,23 @@ impl<C: Carriers, K: KeyStore, St: Store, A: Access> Part<C, K, St, A> {
     /// [`Part::poll`].
     pub fn close_carrier(&mut self, node: &NodeId) -> bool {
         self.core.revoke(node)
+    }
+
+    /// Ask the access policy for `node`'s quota again ([`Access::quota`]) and charge its carrier and its hub session
+    /// against it from their next byte window; whether it has either. Call it when the embedder's answer changed.
+    pub fn refresh_quota(&mut self, node: &NodeId) -> bool {
+        self.core.refresh_quota(node)
+    }
+
+    /// What `node`'s session `via` (its carrier, or its hub session) relayed and the quota it is charged against, if it
+    /// has one. The counters belong to the session: a newer one starts them again ([`Usage`]).
+    pub fn member_usage(&self, node: &NodeId, via: Via) -> Option<Usage> {
+        self.core.usage(node, via)
+    }
+
+    /// Every open session of a member (the carriers, then the hub sessions), with what it relayed and its quota.
+    pub fn members(&self) -> impl Iterator<Item = (&NodeId, Via, Usage)> {
+        self.core.members()
     }
 
     /// Close every carrier and accept no more; [`Part::poll`] works through the closing, and [`Part::is_stopped`] says
