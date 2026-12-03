@@ -174,6 +174,7 @@ impl Core {
                 | NEv::HubFull { .. }
                 | NEv::Subscribed { .. }
                 | NEv::ReachRefused { .. }
+                | NEv::HubRefused { .. }
                 | NEv::ReachClosed
                 | NEv::ReachOpened
                 | NEv::Lost { .. }

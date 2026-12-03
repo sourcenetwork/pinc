@@ -151,6 +151,9 @@ pub(crate) struct CoreConfig<S, A> {
     pub relaying: bool,
     /// How long a dial may take, in nanoseconds.
     pub connect_timeout: u64,
+    /// On a hub, how long a member's hub session the hook holds may wait to be admitted, in nanoseconds; `None`: the
+    /// hook is never asked to hold.
+    pub hold: Option<u64>,
     /// Whether to ask the gateway for a port mapping, and the gateway.
     pub port_mapping: crate::start::PortMapping,
 }
@@ -320,11 +323,24 @@ pub(crate) struct Core<S, A> {
     relay_hubs: Option<Vec<NodeId>>,
     /// Events of hub sessions the relay role has not heard yet, oldest first; bounded by [`RELAY_EVENTS`].
     relay_events: Vec<Event>,
+    /// On a hub with [`Builder::admission_hold`](crate::Builder::admission_hold), how long a held session may wait;
+    /// `None` otherwise.
+    hold: Option<u64>,
+    /// The member hub sessions held for the hook, with their peer and protocol and when the hold runs out. Each is held by
+    /// the node too, so the table is bounded by the node's session table.
+    held: Map<SessionId, (NodeId, Alpn, u64)>,
 }
 
 impl<S: KeyStore, A: Admit> Core<S, A> {
     /// A core over `node`, whose endpoint already holds the prekey, the protocols and the interfaces `ifaces`.
-    pub(crate) fn new(node: Box<FacadeNode>, cfg: CoreConfig<S, A>, prekeys: Prekeys, ifaces: Vec<IfaceId>) -> Self {
+    pub(crate) fn new(
+        mut node: Box<FacadeNode>,
+        cfg: CoreConfig<S, A>,
+        prekeys: Prekeys,
+        ifaces: Vec<IfaceId>,
+    ) -> Self {
+        let hold = cfg.hold.filter(|_| cfg.hub);
+        node.hold_members(hold.is_some());
         let keys = cfg.map_keys;
         Self {
             node,
@@ -367,6 +383,8 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
             deadlines: BTreeSet::new(),
             relay_hubs: cfg.relaying.then(|| cfg.relays.iter().map(|r| r.id).collect()),
             relay_events: Vec::new(),
+            hold,
+            held: maps::map(keys),
         }
     }
 
@@ -414,11 +432,14 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
     }
 
     /// Keep an event of a session the relay role may own: a member's hub session coming up, going down or waking.
-    /// Sessions of the other protocols, and of the relays this endpoint itself uses as hubs, are not the role's.
+    /// Sessions of the other protocols, and of the relays this endpoint itself uses as hubs, are not the role's, nor is a
+    /// held session until its release.
     pub(super) fn tap(&mut self, ev: &Event) {
         let Some(hubs) = &self.relay_hubs else { return };
         let mine = match ev {
-            Event::Incoming { node, alpn, .. } => alpn.as_bytes() == HUB_ALPN && !hubs.contains(node),
+            Event::Incoming { session, node, alpn } => {
+                alpn.as_bytes() == HUB_ALPN && !hubs.contains(node) && !self.node.is_held(*session)
+            }
             Event::Closed { .. } | Event::PeerAwake { .. } => true,
             _ => false,
         };
@@ -476,6 +497,7 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
         n += self.answer_signatures(now);
         n += self.answer_relay_keys(now);
         let drained = self.drain(now);
+        self.expire_held(now);
         n += drained;
         // The turn's events are all handled: the sessions it ended with are named once, not once per event.
         if drained < BUDGET {
@@ -688,6 +710,7 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
                 }
             }
             Event::Closed { session, reason } => {
+                self.held.remove(&session);
                 self.hub_session_down(session);
                 self.session_down(session, Error::ended(reason));
                 self.adjacent_changed();
@@ -718,7 +741,9 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
                 } else {
                     self.known.forget(&node.bytes);
                 }
-                let allow = own || self.admits_other(&node, alpn.as_bytes(), dir);
+                // A peer the hook holds is let through: its hub session is held where it comes up, and each of its other
+                // sessions asks the hook itself.
+                let allow = own || self.admits_other(&node, alpn.as_bytes(), dir) || self.may_hold(&node);
                 let _ = self.cmd_once(now, Command::AcpAnswer { check, allow });
             }
             Event::StreamStopped { session, stream, error } => {
@@ -801,6 +826,66 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
             && (self.known.covers(now, node, alpn, dir) || self.admit.admit(node, alpn.as_bytes(), dir))
     }
 
+    /// Whether the hook holds `node`'s hub session: only on a hub that holds members, never while it is revoked.
+    fn may_hold(&self, node: &NodeId) -> bool {
+        self.hold.is_some() && self.admit.hold(node)
+    }
+
+    /// A member's hub session the node holds came up: admitted, it goes on at once; held by the hook, it waits until
+    /// [`recheck_held`](Self::recheck_held) admits it or the hold runs out; else it closes with [`DENIED`].
+    fn held_up(&mut self, now: u64, session: SessionId, node: NodeId, alpn: Alpn) {
+        if self.session_admitted(now, &node, alpn, Direction::Gossip) {
+            self.release_hub(now, session, node, alpn);
+        } else if let Some(bound) = self.hold.filter(|_| self.may_hold(&node)) {
+            let until = now.saturating_add(bound);
+            self.held.insert(session, (node, alpn, until));
+            self.deadlines.insert(until);
+        } else {
+            let _ = self.cmd(now, || Command::Close { session, error: DENIED });
+        }
+    }
+
+    /// Release a held hub session: the node attaches it and reads what waited on it, and the relay role adopts it.
+    fn release_hub(&mut self, now: u64, session: SessionId, node: NodeId, alpn: Alpn) {
+        self.held.remove(&session);
+        if self.node.release_held(now, session) {
+            self.hub_session_up(session, node);
+            self.tap(&Event::Incoming { session, node, alpn });
+            self.dirty = true;
+        }
+    }
+
+    /// The hook's answer for `node` may have changed: each of its held hub sessions is asked again, and goes on, waits
+    /// or closes with [`DENIED`] on the answer.
+    pub(crate) fn recheck_held(&mut self, now: u64, node: &NodeId) {
+        let mine: Vec<(SessionId, Alpn)> = self
+            .held
+            .iter()
+            .filter(|(_, h)| h.0 == *node)
+            .map(|(s, h)| (*s, h.1))
+            .collect();
+        for (session, alpn) in mine {
+            if self.session_admitted(now, node, alpn, Direction::Gossip) {
+                self.release_hub(now, session, *node, alpn);
+            } else if !self.may_hold(node) {
+                self.held.remove(&session);
+                let _ = self.cmd(now, || Command::Close { session, error: DENIED });
+            }
+        }
+    }
+
+    /// Close with [`DENIED`] every held session whose hold ran out at `now`.
+    fn expire_held(&mut self, now: u64) {
+        if self.held.is_empty() {
+            return;
+        }
+        let out: Vec<SessionId> = self.held.iter().filter(|(_, h)| h.2 <= now).map(|(s, _)| *s).collect();
+        for session in out {
+            self.held.remove(&session);
+            let _ = self.cmd(now, || Command::Close { session, error: DENIED });
+        }
+    }
+
     /// Whether the peer was heard on `session`, as the core says.
     fn peer_answered(&self, session: SessionId) -> bool {
         matches!(self.node.endpoint().query(Query::Stats(session)), Answer::Stats(s) if s.answered)
@@ -812,6 +897,10 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
             Up::Dialed { resumed } => (true, resumed, 0),
             Up::Accepted { held } => (false, false, held),
         };
+        if self.node.is_held(session) {
+            self.held_up(now, session, node, alpn);
+            return;
+        }
         if !self.session_admitted(now, &node, alpn, direction(alpn.as_bytes(), dialer)) {
             let _ = self.cmd(now, || Command::Close { session, error: DENIED });
             if dialer && self.dials.contains_key(&session) {

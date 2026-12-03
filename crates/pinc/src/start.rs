@@ -226,6 +226,7 @@ mod tests {
             connected_topics: false,
             relaying: false,
             connect_timeout: 1_000_000_000,
+            hold: None,
             port_mapping: PortMapping {
                 on: true,
                 gateway: None,

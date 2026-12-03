@@ -11,9 +11,14 @@
 //! recorded the session; the lifecycle events and the ones the host must answer (a key request, a path or sleep
 //! change) reach the application as well.
 //!
+//! A hub that holds members ([`Node::hold_members`]) takes up a member's session only when the host releases it: until
+//! then the session is up but not attached, membership has not heard of it and its stream events are dropped: what the
+//! peer writes stays unread in the endpoint, and is read from the start once the released session's peer writes again,
+//! as it does to answer the hub's first frame.
+//!
 //! Invariants: a hub-protocol session produces no stream, room or datagram event for the application, not even a stop
 //! of its stream; a frame is parsed only from bytes of a session of its peer; a stream that breaks the framing is
-//! reset and forgotten, never guessed at.
+//! reset and forgotten, never guessed at; no byte of a held session is read before its release.
 
 use pinc_core::{Command, EndReason, Event, Role, SessionId};
 use pinc_membership::NodeId;
@@ -84,8 +89,12 @@ where
         self.conn.observe(now, &mut self.io.ep, &ev);
         if let Event::Closed { session, .. } = ev {
             self.io.shed.remove(&session);
+            self.io.held.remove(&session);
         }
         if data_session(&ev).is_some_and(|s| self.io.shed.contains(&s)) {
+            return;
+        }
+        if data_session(&ev).is_some_and(|s| self.io.held.contains_key(&s)) {
             return;
         }
         if let Some(layer) = self.event_layer(&ev) {
@@ -165,7 +174,8 @@ where
         } else {
             self.io.hub_reserve()
         };
-        if self.io.sess.len().saturating_add(reserve) < TABLE_MAX || self.io.sess.contains_key(&session) {
+        let used = self.io.sess.len().saturating_add(self.io.held.len());
+        if used.saturating_add(reserve) < TABLE_MAX || self.io.sess.contains_key(&session) {
             return true;
         }
         self.io.shed(session);
@@ -225,13 +235,24 @@ where
         m.session_up(&mut h, now, &peer, false);
     }
 
-    /// A peer dialed us.
+    /// A peer dialed us. On a hub that holds members, a member's session waits for the host's release.
     fn hub_incoming(&mut self, now: Nanos, session: SessionId, node: &pinc_crypto::NodeId) {
         let peer = node.bytes;
         self.io.learn_alg(node);
         if !self.admit(session, &peer) {
             return;
         }
+        if self.io.hold_members && self.io.is_hub && !self.io.is_hub_id(&peer) {
+            // A held session takes a place of the table `admit` counted.
+            self.io.held.insert(session, *node);
+            return;
+        }
+        self.hub_attach(now, session, node);
+    }
+
+    /// Take up a session a peer dialed: it becomes the peer's link and membership hears of it.
+    fn hub_attach(&mut self, now: Nanos, session: SessionId, node: &pinc_crypto::NodeId) {
+        let peer = node.bytes;
         let role = if self.io.is_hub_id(&peer) {
             Role::Hub
         } else {
@@ -261,6 +282,31 @@ where
         let (m, mut h) = self.mem_host();
         m.session_up(&mut h, now, &peer, true);
         self.floor_push(session, &peer);
+    }
+
+    /// On a hub, hold each member's hub session it accepts from now on: the session stays up, but the node does not
+    /// attach it, tell membership, or read its streams until [`Node::release_held`] releases it. The host closes a
+    /// session it does not release. Sessions of other hubs are never held. Off by default.
+    pub fn hold_members(&mut self, on: bool) {
+        self.io.hold_members = on;
+    }
+
+    /// Whether `session` is a member's hub session this node holds.
+    pub fn is_held(&self, session: SessionId) -> bool {
+        self.io.held.contains_key(&session)
+    }
+
+    /// Release the held `session`: the node attaches it as it attaches a member's session that is not held. What the
+    /// peer wrote meanwhile is read once it writes again. False if the session is not held (it closed, or was
+    /// released).
+    pub fn release_held(&mut self, now: Nanos, session: SessionId) -> bool {
+        let Some(node) = self.io.held.remove(&session) else {
+            return false;
+        };
+        self.begin(now);
+        self.hub_attach(now, session, &node);
+        self.settle(now);
+        true
     }
 
     /// `FLOOR_PUSH`: a hub that accepted a member's session opens its own write stream and sends the replay floor at
@@ -349,6 +395,7 @@ where
         let hub = self.io.is_hub_id(&peer);
         if code == DENIED && hub && !self.io.is_hub {
             self.io.deny_back(&peer);
+            self.io.emit(NodeEvent::HubRefused { hub: peer });
         } else if now.saturating_sub(link.opened) < SESSION_LIVED {
             self.io.backoff(&peer);
         } else {

@@ -101,6 +101,13 @@ pub enum Event {
     /// On a hub: its closed adjacency table opened again: every endpoint it refused has a record, was
     /// revoked or was released.
     ReachOpened,
+    /// `hub` refused this endpoint's hub session: it closed the session with [`DENIED`](crate::DENIED), as a hub does
+    /// for a member its access hook refuses, or whose hold ran out (see [`Admission::hold`](crate::Admission::hold)).
+    /// The endpoint waits 60 s, doubling up to 900 s, before it dials that hub again.
+    HubRefused {
+        /// The hub that refused.
+        hub: NodeId,
+    },
     /// This many events were dropped because the queue was full.
     Lost {
         /// How many.

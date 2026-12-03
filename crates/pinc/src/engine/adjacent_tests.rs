@@ -38,6 +38,7 @@ pub(super) fn core() -> C {
         connected_topics: true,
         relaying: false,
         connect_timeout: 1_000_000_000,
+        hold: None,
         port_mapping: crate::start::PortMapping {
             on: false,
             gateway: None,

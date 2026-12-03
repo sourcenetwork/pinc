@@ -123,6 +123,12 @@ pub enum NodeEvent {
     ReachClosed,
     /// On a hub: its closed adjacency table opened again.
     ReachOpened,
+    /// On a member: `hub` closed this node's hub session as a refusal (close code 3). The node waits
+    /// [`DENY_FIRST`](crate::DENY_FIRST), doubling up to [`DENY_CAP`](crate::DENY_CAP), before it dials that hub again.
+    HubRefused {
+        /// The hub that refused.
+        hub: NodeId,
+    },
     /// The access-control layer must decide whether `origin` may publish here; answer with
     /// [`Node::broadcast_acp_answer`](crate::Node::broadcast_acp_answer).
     BroadcastAcpCheck {

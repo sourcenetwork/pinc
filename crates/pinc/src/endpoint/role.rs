@@ -48,6 +48,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             hub: self.hub,
             connected_topics: self.connected_topics,
             connect_timeout: self.connect_timeout,
+            admission_hold: self.admission_hold,
             port_mapping: self.port_mapping,
             role: RelayRole {
                 builder: relay,

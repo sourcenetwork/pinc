@@ -63,6 +63,10 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
                 let node = self.node.full_id(&origin);
                 self.push_event(Event::ReachRefused { node });
             }
+            NodeEvent::HubRefused { hub } => {
+                let hub = self.node.full_id(&hub);
+                self.push_event(Event::HubRefused { hub });
+            }
             NodeEvent::Subscribed { hub, topic } => {
                 if self.topics.contains_key(&topic) {
                     let hub = self.node.full_id(&hub);

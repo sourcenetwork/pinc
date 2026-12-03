@@ -194,6 +194,11 @@ pub(crate) struct Io<E: Ep, St: Store> {
     /// The sessions of the hub protocol or of a layer that the node closed without recording, until their `Closed`
     /// arrives: the events of such a session still queued belong to no one.
     pub(crate) shed: BTreeSet<SessionId>,
+    /// With [`Node::hold_members`](crate::Node::hold_members) on a hub, the member sessions accepted and not yet
+    /// released or closed, with their peers. Counted with `sess` against [`TABLE_MAX`].
+    pub(crate) held: BTreeMap<SessionId, pinc_crypto::NodeId>,
+    /// The hub holds each member's hub session it accepts until the host releases it.
+    pub(crate) hold_members: bool,
     /// The events the replies of commands carried, until the loop handles them: bounded as the application's queue is.
     pub(crate) evq: EventQueue,
     pub(crate) members: VecDeque<crate::relay::MemberNotice>,
@@ -256,6 +261,8 @@ impl<E: Ep, St: Store> Io<E, St> {
             ldials: Vec::new(),
             lfailed: BTreeMap::new(),
             shed: BTreeSet::new(),
+            held: BTreeMap::new(),
+            hold_members: false,
             evq: EventQueue::with_capacity(64),
             members: VecDeque::new(),
             out: EventQueue::with_capacity(256),
