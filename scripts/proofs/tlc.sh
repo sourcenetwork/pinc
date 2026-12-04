@@ -553,8 +553,12 @@ par run_tlc halfopen_tokroom HalfOpen HalfOpen_tokroom
 par witness_tlc halfopen_notokcap HalfOpen HalfOpen_notokcap UnauthTotal
 par run_tlc halfopen_tw HalfOpen HalfOpen_tw
 par witness_tlc halfopen_twnoserve HalfOpen HalfOpen_twnoserve Served
-par witness_tlc halfopen_twanyip HalfOpen HalfOpen_twanyip TwBound
+par witness_tlc halfopen_twnoevict HalfOpen HalfOpen_twnoevict ShareRight
 par witness_tlc halfopen_twreach HalfOpen HalfOpen_twreach NoTwServed
+par witness_tlc halfopen_tokundercap HalfOpen HalfOpen_tokundercap TokenPastCap
+par run_tlc halfopen_pace HalfOpen HalfOpen_pace
+par witness_tlc halfopen_nopace HalfOpen HalfOpen_nopace PaceBound
+par witness_tlc halfopen_pacereach HalfOpen HalfOpen_pacereach NoPaceHeld
 par run_tlc hdr_body HdrBody HdrBody
 par witness_tlc hdr_body_room HdrBody HdrBody_room RoomAny
 par witness_tlc hdr_body_trim HdrBody HdrBody_trim PastRefused

@@ -334,8 +334,10 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `HalfOpen_late` | TMAX 3 -> 2 |
 | `HalfOpen_le` | TMAX 4 -> 3 |
 | `HalfOpen_le_held` | LENS {0, 1, 2, 3} -> {0, 3} |
+| `HalfOpen_nopace` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} |
 | `HalfOpen_noroom` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {3} |
 | `HalfOpen_owedest` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {3} |
+| `HalfOpen_pace` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} (a forged token and a short flight never reach the queue or the pace: HalfOpen_retry checks them) |
 | `HalfOpen_reach` | TMAX 4 -> 3 |
 | `HalfOpen_rej` | TMAX 4 -> 3 |
 | `HalfOpen_rejfill` | TMAX 4 -> 0, LENS {0, 1, 2, 3} -> {3} |

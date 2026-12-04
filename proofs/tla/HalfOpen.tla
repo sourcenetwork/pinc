@@ -140,18 +140,31 @@
 (* HeldRight with it; HalfOpen_retryroom checks Inv with tokens, a ring    *)
 (* and a room of one with a token place (TDIV = 1), HalfOpen_tokroom with  *)
 (* a room of four and the code's quarter.                                  *)
-(* A flight behind a token that opens but finds the token bound full and   *)
-(* the cap full waits in the token queue (retry.rs wait): tw, the address  *)
-(* a and id of each, oldest first, at most TW, at most TWPER from one      *)
-(* address, each once (TwBound); tf counts the places the token sessions   *)
-(* free while a dialer waits (token_freed), and each serves the oldest     *)
-(* waiting dialer with a new retry while the ring has room, at the next    *)
-(* poll, before any other step (Served, an action property). HalfOpen_tw   *)
-(* checks Inv and Served with a queue of two, one place per address, two   *)
-(* addresses; BUG_TW_NOSERVE never serves it (HalfOpen_twnoserve breaks    *)
-(* Served) and BUG_TW_ANYIP lets one address hold the queue                *)
-(* (HalfOpen_twanyip breaks TwBound); HalfOpen_twreach is a witness: a     *)
-(* dialer is served. The entries' age (TOKEN_LIFE_S) is not modelled.      *)
+(* A token exempts a flight only past the cap: under it the flight takes   *)
+(* the cap's place as any other (TokenPastCap; BUG_TOKEN_UNDERCAP exempts  *)
+(* it there too, and HalfOpen_tokundercap breaks TokenPastCap). Past the   *)
+(* cap a flight behind a token that opens goes in when the queue served it *)
+(* (pr, the promises), or while nobody waits, a place is not promised and  *)
+(* the pace has room; the pace is PACE token admissions past the cap per   *)
+(* interval (pu, reset by Tick: time is not modelled; PACE = 0 is no pace, *)
+(* the budget of first windows being off), and no interval takes more      *)
+(* (PaceBound). Any other waits in the token queue (retry.rs wait): tw,    *)
+(* the address a and id of each, oldest first, at most TW, each once       *)
+(* (TwBound); a full queue takes a newcomer in place of the newest entry   *)
+(* of the address that holds the most, when it holds at least two more     *)
+(* than the newcomer's, and else refuses it (ShareRight). While a place is *)
+(* free and not promised (under the cap, or under the token bound with the *)
+(* pace not spent) and the ring has room, the oldest waiting dialer gets a *)
+(* new retry and a promise, before any other step (Served, an action       *)
+(* property); a promise lapses at any step (Lapse) and is taken by the     *)
+(* dialer's next flight whatever comes of it. HalfOpen_tw checks Inv and   *)
+(* Served with a queue of two and two addresses, HalfOpen_pace with a      *)
+(* token bound of two and a pace of one; BUG_TW_NOSERVE never serves the   *)
+(* queue (HalfOpen_twnoserve breaks Served), BUG_TW_NOEVICT never takes a  *)
+(* place back (HalfOpen_twnoevict breaks ShareRight), BUG_NOPACE ignores   *)
+(* the pace (HalfOpen_nopace breaks PaceBound); HalfOpen_twreach is a      *)
+(* witness that a dialer is served, HalfOpen_pacereach that a flight waits *)
+(* for the pace alone. The entries' age (TOKEN_LIFE_S) is not modelled.    *)
 (* Lean counterpart: proofs/lean/Pinc/CoreHalfOpen*.lean,                  *)
 (* proofs/lean/Pinc/CoreBacklog*.lean for the room, and                    *)
 (* proofs/lean/Pinc/CoreRetry*.lean for the ring and the token.            *)
@@ -160,15 +173,17 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS K, MAX, LIFE, HOLD, FULL, SHORT, HELLO, TMAX, LENS, IDS, MAXH, BUG_LE, BUG_GE, SUPERSEDE,
           QCAP, BUG_ROOM, BUG_EST, BUG_GONE, BUG_SUB, BUG_HALF, BUG_HOLD, BUG_REJ, BUG_LATE,
           RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING, BUG_RETRYROOM, TOKMAX, TDIV, BUG_NO_TOKCAP,
-          ADDRS, TW, TWPER, BUG_TW_NOSERVE, BUG_TW_ANYIP
+          ADDRS, TW, PACE, BUG_TW_NOSERVE, BUG_TW_NOEVICT, BUG_NOPACE, BUG_TOKEN_UNDERCAP
 VARIABLES e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
-          halfok, resok, rejok, genok, rs, ring, tokened, tokatcap, tw, tf
+          halfok, resok, rejok, genok, rs, ring, tokened, tokatcap, tw, pu, pr, twok, capok, paceheld
 \* the history flags of the half rule, of the rejected first packets and of the tokens, the slots whose session a
 \* rejected packet made, and the retries waiting: only Arrive changes them (and Send the retries)
 hk == <<halfok, resok, rejok, genok, rs, ring, tokened, tokatcap>>
 bk == <<ow, pend, q, gone, busy, heldok, roomref, halfok, resok, rejok, genok, rs, ring, tokened, tokatcap>>
 vars == <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
-          halfok, resok, rejok, genok, rs, ring, tokened, tokatcap, tw, tf>>
+          halfok, resok, rejok, genok, rs, ring, tokened, tokatcap, tw, pu, pr, twok, capok, paceheld>>
+\* the token queue, the pace and the promises, and their history flags: only Arrive, Serve, Tick and Lapse change them
+tq == <<tw, pu, pr, twok, capok, paceheld>>
 
 INSTANCE HalfOpenOps
 
@@ -184,7 +199,8 @@ Init == /\ e = [slots |-> Table0(K), count |-> 0] /\ ids = [j \in Slots |-> 0] /
         /\ refused = TRUE /\ left = TRUE /\ timed = TRUE /\ resumed = TRUE /\ atcap = FALSE /\ kept = TRUE
         /\ ow = {} /\ pend = {} /\ q = 0 /\ gone = 0 /\ busy = FALSE /\ heldok = TRUE /\ roomref = FALSE
         /\ halfok = TRUE /\ resok = TRUE /\ rejok = TRUE /\ genok = TRUE /\ rs = {}
-        /\ ring = 0 /\ tokened = TRUE /\ tokatcap = FALSE /\ tw = <<>> /\ tf = 0
+        /\ ring = 0 /\ tokened = TRUE /\ tokatcap = FALSE
+        /\ tw = <<>> /\ pu = 0 /\ pr = {} /\ twok = TRUE /\ capok = TRUE /\ paceheld = FALSE
 
 \* rx.rs unrouted: the counted sessions may hold at most half of the room, rounded up, and never more than MAX (under
 \* BUG_HALF, the rule before, the whole room: MAX alone bounds them)
@@ -200,6 +216,15 @@ Open == ~Limited \/ BUG_ROOM \/ Cardinality(ow) < QCAP - q
 
 \* the entries of the token queue from address a
 TwFrom(w, a) == {k \in 1..Len(w) : w[k][1] = a}
+\* the sequence s without its k-th element
+Drop(s, k) == SubSeq(s, 1, k - 1) \o SubSeq(s, k + 1, Len(s))
+\* rx.rs token_places: the free places under the cap and under the token bound
+CapFree == IF e.count < HalfCap THEN HalfCap - e.count ELSE 0
+BoundFree == IF BUG_NO_TOKCAP THEN K ELSE IF TCountOf(e.slots) < TokCap THEN TokCap - TCountOf(e.slots) ELSE 0
+\* rx.rs token_pace: PACE token admissions past the cap per interval (0: no pace, the budget of first windows is off);
+\* under BUG_NOPACE the pace is never looked at
+PaceRoom == PACE = 0 \/ BUG_NOPACE \/ pu < PACE
+PaceUse(n) == IF PACE = 0 THEN 0 ELSE pu + n
 
 \* the sessions that hold id x
 Holders(x) == {j \in Slots : e.slots[j].use /\ ids[j] = x}
@@ -238,11 +263,17 @@ Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOL
            held == Cardinality(Holders(x) \ gone0)
            room == ~stalled /\ First(kind) /\ Open
            \* rx.rs: a token is looked at only for a flight that met its floor and no ticket exempts; it exempts the
-           \* flight while the token bound has room (under BUG_NO_TOKCAP always)
+           \* flight past the cap (under BUG_TOKEN_UNDERCAP under it too) while the token bound has room (under
+           \* BUG_NO_TOKCAP always), and then only a flight served from the queue (promised, its promise taken
+           \* whatever comes of it), or one that comes while nobody waits, a place is not promised and the pace has
+           \* room, which it takes
            tokopen == ~resume /\ len >= Floor(kind, FULL, SHORT, HELLO)
                       /\ (IF BUG_ANY_TOKEN THEN tok # "none" ELSE tok = "valid")
            tokroom == BUG_NO_TOKCAP \/ TCountOf(e0.slots) < TokCap
-           token == tokopen /\ tokroom
+           pastcap == e0.count >= HalfCap
+           promised == tokopen /\ <<a, x>> \in pr
+           paced == tw = <<>> /\ Cardinality(pr) < CapFree + BoundFree /\ PaceRoom
+           token == tokopen /\ tokroom /\ IF pastcap THEN promised \/ paced ELSE BUG_TOKEN_UNDERCAP
            exempt == resume \/ token
            through == /\ room
                       /\ BUG_REJ \/ ~rej
@@ -254,11 +285,16 @@ Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOL
                         \/ (BUG_RETRYROOM /\ ~stalled /\ First(kind) /\ (BUG_REJ \/ ~rej)
                             /\ (IF SUPERSEDE THEN held = 0 ELSE RoomM(held)))
                      /\ len >= Floor(kind, FULL, SHORT, HELLO) /\ ~adm /\ ~tokopen /\ tokroom
-           \* retry.rs wait: behind a token that opened, past the token bound and the cap, the dialer waits in the
-           \* queue: once (its address and id), while the queue has room and its address holds fewer than TWPER
-           \* (under BUG_TW_ANYIP any number)
-           waits == through /\ tokopen /\ ~tokroom /\ ~adm
+           \* retry.rs wait: behind a token that opened, not admitted (past the cap, held by the bound or the pace or
+           \* the queue), the dialer waits in the queue: once (its address and id), while the queue has room; a full
+           \* queue takes it in place of the newest entry of the address that holds the most, when that address holds
+           \* at least two more than its own (under BUG_TW_NOEVICT never), else refuses it
+           waits == through /\ tokopen /\ ~adm
            queued == \E k \in 1..Len(tw) : tw[k] = <<a, x>>
+           own == Cardinality(TwFrom(tw, a))
+           most == CHOOSE b \in ADDRS : \A c \in ADDRS : Cardinality(TwFrom(tw, c)) <= Cardinality(TwFrom(tw, b))
+           evict == ~BUG_TW_NOEVICT /\ Cardinality(TwFrom(tw, most)) >= own + 2
+           newest == CHOOSE k \in TwFrom(tw, most) : \A m \in TwFrom(tw, most) : m <= k
            free == {k \in Slots : ~e0.slots[k].use}
            made == adm /\ alpn /\ ~fail /\ free # {}
            j == MinOf(free)
@@ -273,9 +309,16 @@ Arrive == \E t \in 0..TMAX, kind \in {1, 2, 6, 4}, len \in LENS, resume \in BOOL
           /\ tokened' = (tokened /\ (adm /\ e0.count >= HalfCap => resume \/ tok = "valid"))
           /\ tokatcap' = (tokatcap \/ (made /\ token /\ e0.count = MAX))
           /\ ring' = IF capped THEN (IF BUG_RING THEN ring + 1 ELSE Offer(ring, RQ)) ELSE ring
-          /\ tw' = IF /\ waits /\ ~queued /\ Len(tw) < TW
-                      /\ (BUG_TW_ANYIP \/ Cardinality(TwFrom(tw, a)) < TWPER)
-                   THEN Append(tw, <<a, x>>) ELSE tw
+          /\ tw' = IF waits /\ ~queued /\ Len(tw) < TW THEN Append(tw, <<a, x>>)
+                   ELSE IF waits /\ ~queued /\ TW > 0 /\ evict THEN Append(Drop(tw, newest), <<a, x>>)
+                   ELSE tw
+          /\ twok' = (twok /\ (waits /\ ~queued /\ TW > 0 /\ Len(tw) = TW /\ tw' = tw
+                                => \A c \in ADDRS : Cardinality(TwFrom(tw, c)) <= own + 1))
+          /\ pu' = IF token /\ pastcap /\ ~promised THEN PaceUse(1) ELSE pu
+          /\ pr' = IF promised THEN pr \ {<<a, x>>} ELSE pr
+          /\ capok' = (capok /\ (made /\ token => pastcap))
+          /\ paceheld' = (paceheld \/ (waits /\ pastcap /\ tokroom /\ tw = <<>> /\ ~promised
+                                        /\ Cardinality(pr) < CapFree + BoundFree /\ ~PaceRoom))
           /\ atcap' = (atcap \/ (adm /\ resume /\ e0.count = MAX))
           /\ left' = (left /\ Lost(e, e') = {} /\ Won(e, e') \subseteq (IF made /\ ~exempt THEN {j} ELSE {}))
           /\ kept' = (kept /\ Ended(e, e', ids, ids') = {})
@@ -395,21 +438,28 @@ Accept ==
     /\ q' = q - 1
     /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, gone, busy, heldok, roomref>> /\ UNCHANGED hk
 
-\* the token sessions of x that are not in their slot in y any more: each frees a place under the token bound
-TokFreed(x, y) == Cardinality({j \in Slots : x.slots[j].tok /\ ~(y.slots[j].tok /\ y.slots[j].created = x.slots[j].created)})
-\* every step but the serving of the token queue: the places it frees under the token bound are counted (tf,
-\* endpoint.rs free_slot and events.rs: token_freed, at most TOKMAX), and dropped when no dialer waits
-Step == /\ \/ Arrive
-           \/ (Est \/ Close \/ Touch \/ DialA \/ Stall \/ Timer \/ Take \/ TakeGone \/ SubUp \/ Accept \/ AnswerA \/ Send)
-              /\ UNCHANGED tw
-        /\ tf' = IF tw' = <<>> THEN 0 ELSE Min2(TOKMAX, tf + TokFreed(e, e'))
-\* tx.rs poll_transmit: a place freed and a dialer waits: the oldest gets a new retry while the ring has room (a place
-\* freed with the ring full serves none); the next poll after the step that freed it (no other step comes between)
-TwDue == tf > 0 /\ tw # <<>>
-Serve == /\ IF ring < RQ THEN tw' = Tail(tw) /\ ring' = ring + 1 ELSE UNCHANGED <<tw, ring>>
-         /\ tf' = IF tw' = <<>> THEN 0 ELSE tf - 1
+\* a pace interval ends (rx.rs token_pace_roll: a round trip of the node; time is not modelled, so at any step)
+Tick == /\ pu > 0 /\ pu' = 0
+        /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok,
+                       roomref, tw, pr, twok, capok, paceheld>> /\ UNCHANGED hk
+\* a promise lapses unredeemed (retry.rs PROMISE_LIFE): its dialer's flight never came
+Lapse == \E p \in pr : /\ pr' = pr \ {p}
+                       /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy,
+                                      heldok, roomref, tw, pu, twok, capok, paceheld>> /\ UNCHANGED hk
+Step == \/ Arrive
+        \/ (Est \/ Close \/ Touch \/ DialA \/ Stall \/ Timer \/ Take \/ TakeGone \/ SubUp \/ Accept \/ AnswerA \/ Send)
+           /\ UNCHANGED tq
+        \/ Tick \/ Lapse
+\* rx.rs token_serve, at every poll and timer call: while a dialer waits, a place is free and not promised (under the cap,
+\* or under the token bound with the pace not spent) and the ring has room, the oldest waiting dialer gets a new retry
+\* and a promise of its place; one under the bound takes from the pace. Before any other step (Served).
+TwDue == /\ tw # <<>> /\ ring < RQ
+         /\ Cardinality(pr) < CapFree + BoundFree
+         /\ Cardinality(pr) < CapFree \/ PaceRoom
+Serve == /\ tw' = Tail(tw) /\ ring' = ring + 1 /\ pr' = pr \cup {Head(tw)}
+         /\ pu' = IF Cardinality(pr) >= CapFree THEN PaceUse(1) ELSE pu
          /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok,
-                        roomref, halfok, resok, rejok, genok, rs, tokened, tokatcap>>
+                        roomref, halfok, resok, rejok, genok, rs, tokened, tokatcap, twok, capok, paceheld>>
 \* under BUG_TW_NOSERVE the queue is never served: a waiting dialer resends on its own timer, as before the queue
 Next == IF TwDue /\ ~BUG_TW_NOSERVE THEN Serve ELSE Step
 Spec == Init /\ [][Next]_vars
@@ -451,16 +501,22 @@ HalfRoom == ~Limited \/ BUG_LE \/ e.count <= Half(QCAP)
 ResumeOpen == resok
 RejectedRight == rejok
 GenuineServed == genok
-\* the token queue holds at most TW dialers, at most TWPER from one address, each once
-TwBound == /\ Len(tw) <= TW /\ tf <= TOKMAX
-           /\ \A a \in ADDRS : Cardinality(TwFrom(tw, a)) <= TWPER
+\* the token queue holds at most TW dialers, each once
+TwBound == /\ Len(tw) <= TW
            /\ \A k, m \in 1..Len(tw) : tw[k] = tw[m] => k = m
-\* a place freed under the token bound with a dialer waiting and room in the ring: the oldest waiting dialer is served
-\* next, a new retry queued for it (an action property: PROPERTY Served in the configs of the queue)
-Served == [][TwDue /\ ring < RQ => tw' = Tail(tw) /\ ring' = ring + 1]_vars
+\* a full queue refuses a dialer only while no address holds two more entries than the dialer's own
+ShareRight == twok
+\* no more than PACE token admissions past the cap in a pace interval
+PaceBound == PACE = 0 \/ pu <= PACE
+\* a token exempts a flight only past the cap: under it the flight takes the cap's place as any other
+TokenPastCap == capok
+\* a place free, a dialer waiting, the pace not spent (or a place under the cap) and room in the ring: the oldest waiting
+\* dialer is served next, a new retry queued for it (an action property: PROPERTY Served in the configs of the queue)
+Served == [][TwDue => tw' = Tail(tw) /\ ring' = ring + 1]_vars
 Inv == Capped /\ Exact /\ Shape /\ DeadlineBound /\ PollBound /\ RefusedRight /\ LeftRight /\ TimerRight /\ ResumeRight
        /\ HolderKept /\ HeldBound /\ HeldRight /\ Placed /\ OwedExact /\ NoBusy /\ HalfRight /\ HalfRoom /\ ResumeOpen
-       /\ RejectedRight /\ GenuineServed /\ TokenRight /\ RingBound /\ UnauthTotal /\ TwBound
+       /\ RejectedRight /\ GenuineServed /\ TokenRight /\ RingBound /\ UnauthTotal /\ TwBound /\ ShareRight
+       /\ PaceBound /\ TokenPastCap
 
 \* reachability witnesses: a resumption is admitted while the count is at the cap; an id gets MAXH holders; a first
 \* flight is refused for want of room
@@ -470,5 +526,7 @@ NoRoomRefusal == ~roomref
 \* a reachability witness: a flight behind a token makes a session while the count is at the cap
 NoTokenAtCap == ~tokatcap
 \* a reachability witness: a dialer is served from the token queue
-NoTwServed == ~(TwDue /\ ring < RQ)
+NoTwServed == ~TwDue
+\* a reachability witness: a flight behind a token past the cap waits for the pace alone (the bound has room)
+NoPaceHeld == ~paceheld
 =============================================================================
