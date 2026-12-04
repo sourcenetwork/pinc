@@ -50,7 +50,7 @@ need() { # need <file> <download command>
     [ -f "$1" ] || { echo "proofs: missing $1; fetch it with: $2" >&2; exit 1; }
 }
 need "$COMMUNITY" "curl -fsSL -o $COMMUNITY https://github.com/tlaplus/CommunityModules/releases/download/202611060952/CommunityModules-deps.jar"
-need "$TRACE_TLC" "curl -fsSL -o $TRACE_TLC https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+need "$TRACE_TLC" "just tla-tools"
 need "$TLA_HOME/tla2tools.jar" "just tla-tools"
 # A recursive operator of a model recurses on the stack of TLC's main thread, and the megabyte it has by default is
 # not enough for every model (Padding overflows it). The size has to be on the command line: the launcher makes the
