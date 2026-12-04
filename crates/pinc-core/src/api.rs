@@ -827,8 +827,15 @@ pub struct NodeStats {
     /// the smaller of [`MAX_TOKEN_HALF_OPEN`](crate::MAX_TOKEN_HALF_OPEN) and a quarter of the room the host left.
     pub token_half_open: usize,
     /// First flights behind a token that opened, refused because the sessions behind tokens filled their bound and the
-    /// half-open cap was full: no new retry answers them, and the dialer resends on its own timer.
+    /// half-open cap was full, and the queue of dialers waiting for a place was full or held its IP's share: no new
+    /// retry answers them, and the dialer resends on its own timer.
     pub token_refused: u64,
+    /// Dialers waiting for a place under the token bound now (at most `TOKEN_WAIT`, `TOKEN_WAIT_PER_IP` per IP).
+    pub token_waiting: usize,
+    /// Flights behind an opened token that found the bound full and were queued to wait for a place.
+    pub token_queued: u64,
+    /// Waiting dialers sent a new retry as a place freed, oldest first.
+    pub token_served: u64,
     /// The bytes the sessions in their first window have in flight together. While two sessions or more hold some,
     /// data leaves only within [`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows); a packet a
     /// connection must send whatever its window (a probe, a PING, a control frame) is never held.

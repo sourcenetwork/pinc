@@ -60,6 +60,13 @@ ep_impl! {
             });
             return Some(t);
         }
+        // A place under the token bound freed: the oldest dialer waiting for one gets its new retry, one per place.
+        if self.token_freed > 0 {
+            if self.retries.token_waiting() > 0 && self.retries.serve(now) {
+                self.counters.token_served += 1;
+            }
+            self.token_freed = if self.retries.token_waiting() > 0 { self.token_freed - 1 } else { 0 };
+        }
         if self.retries.waiting() > 0
             && let Some(t) = self.send_retry(now, out)
         {
@@ -131,6 +138,7 @@ ep_impl! {
         self.stash_meta.is_some()
             || !self.rejects.is_empty()
             || self.retries.waiting() > 0
+            || (self.token_freed > 0 && self.retries.token_waiting() > 0)
             || self.dirty_front().is_some()
     }
 

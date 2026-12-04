@@ -131,6 +131,9 @@ impl Port for Stub {
             token_admitted: 0,
             token_half_open: 0,
             token_refused: 0,
+            token_waiting: 0,
+            token_queued: 0,
+            token_served: 0,
             first_window_bytes: 0,
             first_window_held: 0,
         })

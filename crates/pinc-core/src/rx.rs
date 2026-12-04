@@ -439,8 +439,14 @@ ep_impl! {
         self.note_first(now, u64::from(admitted), exempt);
         if !admitted {
             if opened {
-                // Behind a token that opened, past the token bound and the cap: no new retry, so no token loops.
-                self.counters.token_refused += 1;
+                // Behind a token that opened, past the token bound and the cap: the dialer waits in the token queue
+                // for a place (`retry`), served oldest first as one frees; a full queue or IP share refuses it, with no
+                // new retry, so no token loops.
+                if self.retries.wait(now, local, remote, first.scid, first.odcid) {
+                    self.counters.token_queued += 1;
+                } else {
+                    self.counters.token_refused += 1;
+                }
             } else if token_room && self.retries.keyed(&mut self.drbg) {
                 // At the cap, a flight that met its floor and the room gets a retry token instead of a session, while
                 // the token bound has room for it: nothing is kept for its peer but the retry in a bounded ring, sent

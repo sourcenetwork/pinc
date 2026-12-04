@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use pinc_core::{
-    Answer, Command, Endpoint, EndpointConfig, Event, FIRST_WINDOWS, LEDGER_ENTRIES, MAX_HALF_OPEN,
-    MAX_TOKEN_HALF_OPEN, Query, RETRIES, Role, Slot, TraceEvent,
+    Answer, Command, Endpoint, EndpointConfig, Event, FIRST_WINDOWS, HALF_OPEN_LIFE, LEDGER_ENTRIES, MAX_HALF_OPEN,
+    MAX_TOKEN_HALF_OPEN, Query, RETRIES, Role, Slot, TOKEN_WAIT, TOKEN_WAIT_PER_IP, TraceEvent,
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Aead, Drbg, IdentityAlg, Keypair, Software};
@@ -1281,9 +1281,15 @@ fn a_full_token_bound_refuses_the_next_token_and_leaves_room_for_a_resumption_an
         }
         let ns = d.srv.node_stats();
         assert_eq!(
-            (ns.half_open, ns.token_half_open, ns.token_admitted, ns.token_refused),
-            (MAX_HALF_OPEN, MAX_TOKEN_HALF_OPEN, MAX_TOKEN_HALF_OPEN as u64, 1),
-            "the token bound admits {MAX_TOKEN_HALF_OPEN} and refuses the next"
+            (
+                ns.half_open,
+                ns.token_half_open,
+                ns.token_admitted,
+                ns.token_waiting,
+                ns.token_refused
+            ),
+            (MAX_HALF_OPEN, MAX_TOKEN_HALF_OPEN, MAX_TOKEN_HALF_OPEN as u64, 1, 0),
+            "the token bound admits {MAX_TOKEN_HALF_OPEN} and the next waits for a place"
         );
         assert_eq!(ns.retries_waiting, 0, "a token flight past the bound got a new retry");
         // A flight the cap refuses while the token bound is full gets no retry either: its token could not open.
@@ -1334,9 +1340,19 @@ fn one_address_with_many_ids_holds_no_more_than_the_token_bound() {
         }
         let ns = ep.node_stats();
         assert_eq!(
-            (ns.token_half_open, ns.token_refused, ns.retries_waiting),
-            (MAX_TOKEN_HALF_OPEN, extra, 0),
-            "one address held more than the token bound"
+            (
+                ns.token_half_open,
+                ns.token_waiting,
+                ns.token_refused,
+                ns.retries_waiting
+            ),
+            (
+                MAX_TOKEN_HALF_OPEN,
+                TOKEN_WAIT_PER_IP,
+                extra - TOKEN_WAIT_PER_IP as u64,
+                0
+            ),
+            "one address held more than the token bound and its share of the queue"
         );
         assert_eq!(
             (ns.half_open, ns.sessions),
@@ -1404,5 +1420,132 @@ fn a_flood_of_unfinished_first_flights_leaves_room_for_validated_answers() {
             resumed.is_some_and(|t| t <= 6 * MS_NS) && token.is_some_and(|t| t <= 8 * MS_NS),
             "validated answers wait behind the flood: resumed {resumed:?}, token {token:?}, {ns:?}"
         );
+    });
+}
+
+// ---- the queue of dialers waiting for a place under the token bound ----
+
+/// Move the clock `span` on and run the server's timers that fell due, delivering nothing.
+fn jump(d: &mut Duo, span: u64) {
+    d.net.run_for(span);
+    let now = d.net.now;
+    while d.srv.poll_timeout().is_some_and(|t| t <= now) {
+        d.srv.handle_timeout(now);
+    }
+    d.taken = d.net.captured.len();
+}
+
+/// A dialer whose token flight finds the token bound full waits in the queue and gets a new retry as soon as a place
+/// frees: it connects within a few round trips of that, not after its own resend timer (500 ms on).
+#[test]
+fn a_dialer_past_the_token_bound_connects_as_soon_as_a_place_frees() {
+    big_stack(|| {
+        let mut d = Duo::new();
+        let t0 = d.net.now;
+        forged_full_cap(&mut d);
+        let from = |i: u64| -> SocketAddr { ([10, 1, (i >> 8) as u8, i as u8], 9).into() };
+        let tokens = retries_for(
+            &mut d.srv,
+            d.addr,
+            t0,
+            5000..5000 + MAX_TOKEN_HALF_OPEN as u64 - 1,
+            from,
+        );
+        // The token sessions start 5 s on, so they end 5 s after the forgeries of the cap.
+        jump(&mut d, 5 * SEC_NS);
+        let fed = d.net.now;
+        for (from, id, retry) in &tokens {
+            d.srv.handle_datagram(fed, d.addr, *from, &mut behind(retry, *id));
+        }
+        assert_eq!(d.srv.node_stats().token_half_open, MAX_TOKEN_HALF_OPEN - 1);
+        // The forgeries end; new ones fill the cap again.
+        jump(&mut d, HALF_OPEN_LIFE - 5 * SEC_NS + 500 * MS_NS);
+        let now = d.net.now;
+        let room = MAX_HALF_OPEN - d.srv.node_stats().half_open;
+        for i in 0..room as u64 {
+            feed(&mut d.srv, d.addr, now, 20_000 + i, craft(20_000 + i, 1, 1200));
+        }
+        // 200 ms before the token sessions end, the dialer dials: its bare flight gets a retry for the last place...
+        let span = fed + HALF_OPEN_LIFE - 200 * MS_NS - d.net.now;
+        jump(&mut d, span);
+        let id = LocalIdentity::from_keypair(&d.host.kp, KeyHandle(1)).unwrap();
+        let (now, to) = (d.net.now, d.addr);
+        let up = |d: &Duo| d.net.nodes[0].count(|e| matches!(e, Event::Connected { .. }));
+        let up0 = up(&d);
+        let _ = d.net.nodes[0]
+            .connect(now, id.node_id(), ALPN_A, to, Role::Other)
+            .unwrap();
+        d.drive(MS_NS);
+        assert_eq!(d.srv.node_stats().retries_sent, MAX_TOKEN_HALF_OPEN as u64);
+        // ...which another token flight takes before the dialer's comes back.
+        let now = d.net.now;
+        let last = retries_for(&mut d.srv, d.addr, now, 9000..9001, |_| ([10, 3, 0, 1], 9).into());
+        for (from, id, retry) in &last {
+            d.srv.handle_datagram(now, d.addr, *from, &mut behind(retry, *id));
+        }
+        d.drive(5 * MS_NS);
+        let ns = d.srv.node_stats();
+        assert_eq!(
+            (ns.token_half_open, ns.token_waiting, ns.token_queued, ns.token_refused),
+            (MAX_TOKEN_HALF_OPEN, 1, 1, 0),
+            "the dialer waits in the queue: {ns:?}"
+        );
+        let (mut freed, mut connected) = (None, None);
+        for _ in 0..1500 {
+            d.drive(MS_NS);
+            let now = d.net.now;
+            if freed.is_none() && d.srv.node_stats().token_half_open < MAX_TOKEN_HALF_OPEN {
+                freed = Some(now);
+            }
+            if connected.is_none() && up(&d) > up0 {
+                connected = Some(now);
+            }
+        }
+        let ns = d.srv.node_stats();
+        let (Some(f), Some(c)) = (freed, connected) else {
+            panic!("freed {freed:?} connected {connected:?} {ns:?}")
+        };
+        assert!(
+            c.saturating_sub(f) <= 20 * MS_NS,
+            "connected {} ms after the place freed, not at once: {ns:?}",
+            (c.saturating_sub(f)) / MS_NS
+        );
+        assert_eq!(ns.token_served, 1);
+    });
+}
+
+/// The queue holds at most `TOKEN_WAIT` dialers, and one IP at most `TOKEN_WAIT_PER_IP` of them; the rest are refused
+/// as before (no retry: they resend on their own timer).
+#[test]
+fn the_token_queue_is_bounded_and_one_address_holds_a_share_of_it() {
+    big_stack(|| {
+        for one_ip in [false, true] {
+            let now = 100 * SEC_NS;
+            let (mut ep, addr) = big_server(now);
+            for i in 0..MAX_HALF_OPEN as u64 {
+                feed(&mut ep, addr, now, i, craft(i + 1, 1, 1200));
+            }
+            let extra = TOKEN_WAIT as u64 + 3;
+            let n = MAX_TOKEN_HALF_OPEN as u64 + extra;
+            let from = |i: u64| -> SocketAddr {
+                if one_ip && i >= 5000 + MAX_TOKEN_HALF_OPEN as u64 {
+                    ([10, 9, 9, 9], 1000 + i as u16).into()
+                } else {
+                    ([10, 1, (i >> 8) as u8, i as u8], 9).into()
+                }
+            };
+            let tokens = retries_for(&mut ep, addr, now, 5000..5000 + n, from);
+            assert_eq!(tokens.len() as u64, n);
+            for (from, id, retry) in &tokens {
+                ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
+            }
+            let ns = ep.node_stats();
+            let held = if one_ip { TOKEN_WAIT_PER_IP } else { TOKEN_WAIT };
+            assert_eq!(
+                (ns.token_half_open, ns.token_waiting, ns.token_refused),
+                (MAX_TOKEN_HALF_OPEN, held, extra - held as u64),
+                "one IP {one_ip}: {ns:?}"
+            );
+        }
     });
 }

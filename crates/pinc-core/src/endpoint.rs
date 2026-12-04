@@ -161,6 +161,8 @@ pub(crate) struct Counters {
     pub(crate) retries_dropped: u64,
     pub(crate) token_admitted: u64,
     pub(crate) token_refused: u64,
+    pub(crate) token_queued: u64,
+    pub(crate) token_served: u64,
     pub(crate) first_held: u64,
 }
 
@@ -203,6 +205,8 @@ pub struct Endpoint<
     pub(crate) half_open: usize,
     /// Unauthenticated sessions admitted behind a retry token (`Meta::token`), under their own bound.
     pub(crate) token_half_open: usize,
+    /// Places under the token bound freed since the token queue was last served (`retry`): one waiting dialer each.
+    pub(crate) token_freed: usize,
     /// The bytes of the budget of first windows the sessions hold (`Meta::first`, `first.rs`), and the part of them
     /// held by answers to unvalidated first flights.
     pub(crate) first_used: u64,
@@ -510,6 +514,7 @@ ep_impl! {
             live: 0,
             half_open: 0,
             token_half_open: 0,
+            token_freed: 0,
             first_used: 0,
             first_unval: 0,
             first_head: [NIL; 2],
@@ -695,6 +700,9 @@ ep_impl! {
             token_admitted: self.counters.token_admitted,
             token_half_open: self.token_half_open,
             token_refused: self.counters.token_refused,
+            token_waiting: self.retries.token_waiting(),
+            token_queued: self.counters.token_queued,
+            token_served: self.counters.token_served,
             first_window_bytes: self.first_used,
             first_window_held: self.counters.first_held,
         }
@@ -925,6 +933,7 @@ ep_impl! {
         }
         if slot.m.token {
             self.token_half_open = self.token_half_open.saturating_sub(1);
+            self.token_freed = (self.token_freed + 1).min(crate::rx::MAX_TOKEN_HALF_OPEN);
             slot.m.token = false;
         }
         self.first_free(i, now);

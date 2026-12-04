@@ -250,10 +250,11 @@ pub fn room_run(run: u32, seed: u64) -> (String, String, Seen) {
         "the sessions behind tokens did not fill their bound"
     );
     r.dgram(now, source(sid), d, None);
+    let ns = r.ep.node_stats();
     assert_eq!(
-        r.ep.node_stats().token_refused,
-        1,
-        "the token past the bound was not refused"
+        (ns.token_queued, ns.token_refused),
+        (1, 0),
+        "the token past the bound does not wait for a place"
     );
     let mut rounds = 0;
     while !r.unauth().is_empty() && rounds < 400 {

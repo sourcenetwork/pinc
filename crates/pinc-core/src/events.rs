@@ -289,6 +289,7 @@ ep_impl! {
             if slot.m.token {
                 slot.m.token = false;
                 self.token_half_open = self.token_half_open.saturating_sub(1);
+                self.token_freed = (self.token_freed + 1).min(crate::rx::MAX_TOKEN_HALF_OPEN);
             }
         }
         let client = slot.m.client;
