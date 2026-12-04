@@ -234,12 +234,14 @@ bench *args:
     cargo bench {{benches}} {{args}}
 
 # Install the pinned TLA+ tools the proofs use (checksums verified) and a `tlc` wrapper in ~/.local/bin.
-# vertexia: the 1.8.0 jar comes from upstream's pre-release tag, whose file is replaced with each new build, so its
-# checksum fails after the next one: re-pin the name and checksum then; a mirror of the pinned jar would end that.
+# The 1.8.0 jar is fetched from this repository's own release (`tla-tools-<date>`), a copy of upstream's v1.8.0
+# pre-release asset, which upstream rebuilds under the same name, so a pin on its address breaks at every build (#492).
+# To move to a newer build: upload it as a new `tla-tools-<date>` release here, then change the name, address and
+# checksum below and in scripts/proofs.sh and scripts/trace-soak.sh.
 tla-tools:
     mkdir -p "{{tla_home}}" "$HOME/.local/bin"
     just _fetch "{{tla_home}}/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-    just _fetch "{{tla_home}}/tla2tools-2026.12.01.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar 71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7
+    just _fetch "{{tla_home}}/tla2tools-2026.12.01.jar" https://github.com/sourcenetwork/pinc/releases/download/tla-tools-2026.12.01/tla2tools-2026.12.01.jar 71c10e61d3ffe3b55549a9915142f5e2da106449d83119ee5418524ac719aae7
     just _fetch "{{tla_home}}/CommunityModules-deps-202611060952.jar" https://github.com/tlaplus/CommunityModules/releases/download/202611060952/CommunityModules-deps.jar a3b27c40f1fb5085f30c6ead37e918457f8cfc62c1e50a1dc668ef592ad2b5fb
     printf '#!/usr/bin/env bash\nexec java -XX:+UseParallelGC -cp "%s/tla2tools.jar" tlc2.TLC "$@"\n' "{{tla_home}}" > "$HOME/.local/bin/tlc"
     chmod +x "$HOME/.local/bin/tlc"
@@ -247,4 +249,4 @@ tla-tools:
 _fetch path url sha:
     [ -f "{{path}}" ] || curl -fsSL -o "{{path}}" "{{url}}"
     if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi; \
-    echo "{{sha}}  {{path}}" | $sum -c --quiet || { echo "{{path}} does not match its pinned checksum; delete it and run just tla-tools again" >&2; exit 1; }
+    got=$($sum "{{path}}" | cut -d' ' -f1); [ "$got" = "{{sha}}" ] || { echo "{{path}} does not match its pinned checksum; delete it and run just tla-tools again" >&2; exit 1; }
