@@ -491,6 +491,10 @@ pub struct RateLimit {
     rates: HashMap<SocketAddr, u64>,
     queue: usize,
     lanes: HashMap<SocketAddr, VecDeque<u64>>,
+    /// An address every sender reaches through one shared lane (a bottleneck in front of it), if any.
+    shared: Option<SocketAddr>,
+    /// Datagrams the full queues dropped.
+    pub drops: usize,
 }
 
 impl RateLimit {
@@ -501,7 +505,28 @@ impl RateLimit {
             rates: HashMap::new(),
             queue,
             lanes: HashMap::new(),
+            shared: None,
+            drops: 0,
         }
+    }
+
+    /// Every datagram to `to` goes through one lane at the default rate, whoever sends it: a bottleneck shared by the
+    /// senders in front of `to`, as a shaper on its access link. Datagrams to any other address go unshaped.
+    #[must_use]
+    pub const fn with_shared_to(mut self, to: SocketAddr) -> Self {
+        self.shared = Some(to);
+        self
+    }
+
+    /// As [`depart`](Self::depart), for a datagram from `from` to `to`: the shared lane when `to` is behind it.
+    pub fn depart_to(&mut self, from: SocketAddr, to: SocketAddr, now: u64, len: usize) -> Option<u64> {
+        let left = match self.shared {
+            Some(s) if s == to => self.depart(to, now, len),
+            Some(_) => Some(now),
+            None => self.depart(from, now, len),
+        };
+        self.drops += usize::from(left.is_none());
+        left
     }
 
     /// The datagrams `from` sends go at `bps` bits per second.
@@ -752,7 +777,7 @@ impl<const K: usize> CoreNet<K> {
                     None
                 } else {
                     match self.rate.as_mut() {
-                        Some(r) => r.depart(local, now, chunk.len()),
+                        Some(r) => r.depart_to(local, remote, now, chunk.len()),
                         None => Some(now),
                     }
                 };

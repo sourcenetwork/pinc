@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 
 use pinc_core::{
     Answer, Command, Endpoint, EndpointConfig, Event, FIRST_WINDOWS, HALF_OPEN_LIFE, LEDGER_ENTRIES, MAX_HALF_OPEN,
-    MAX_TOKEN_HALF_OPEN, Query, RETRIES, Role, Slot, TOKEN_WAIT, TOKEN_WAIT_PER_IP, TraceEvent,
+    MAX_TOKEN_HALF_OPEN, Query, RETRIES, Role, Slot, TOKEN_WAIT, TraceEvent,
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Aead, Drbg, IdentityAlg, Keypair, Software};
@@ -1264,6 +1264,40 @@ fn behind(retry: &[u8], id: u64) -> Vec<u8> {
     d
 }
 
+/// The token admissions of a pace interval at the default budget of first windows: one per initial window it holds.
+const PACE: usize = (pinc_core::FIRST_WINDOWS / pinc_transport::recovery::INITIAL_CWND) as usize;
+
+/// Let the dialers that wait behind their token in: at each of the endpoint's timers (the pace's among them) it serves
+/// some with a new retry, and each comes back at once behind it, until nobody waits or a second passes with nobody
+/// served. Returns the clock then.
+fn pace_in(ep: &mut BigEp, addr: SocketAddr, mut now: u64) -> u64 {
+    let (mut buf, mut last) = (vec![0u8; 65_536], now);
+    while ep.node_stats().token_waiting > 0 {
+        let Some(t) = ep.poll_timeout().filter(|t| *t < last + SEC_NS) else {
+            break;
+        };
+        now = now.max(t);
+        let served = ep.node_stats().token_served;
+        ep.handle_timeout(now);
+        let mut back = Vec::new();
+        while let Some(t) = ep.poll_transmit(now, &mut buf) {
+            let d = &buf[..t.len];
+            if d[0] == RETRY_FIRST {
+                let (h, _) = LongHeader::parse(d).unwrap();
+                let id = u64::from_be_bytes(h.scid.as_bytes().try_into().unwrap());
+                back.push((t.remote, id, d.to_vec()));
+            }
+        }
+        for (from, id, retry) in &back {
+            ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
+        }
+        if ep.node_stats().token_served > served {
+            last = now;
+        }
+    }
+    now
+}
+
 #[test]
 fn a_full_token_bound_refuses_the_next_token_and_leaves_room_for_a_resumption_and_a_ticketless_flight() {
     big_stack(|| {
@@ -1279,6 +1313,10 @@ fn a_full_token_bound_refuses_the_next_token_and_leaves_room_for_a_resumption_an
         for (from, id, retry) in &tokens {
             d.srv.handle_datagram(now, d.addr, *from, &mut behind(retry, *id));
         }
+        // At once only the pace goes in; the rest wait and come in at the pace.
+        assert_eq!(d.srv.node_stats().token_half_open, PACE);
+        let now = pace_in(&mut d.srv, d.addr, now);
+        d.net.run_for(now - d.net.now);
         let ns = d.srv.node_stats();
         assert_eq!(
             (
@@ -1338,6 +1376,7 @@ fn one_address_with_many_ids_holds_no_more_than_the_token_bound() {
         for (from, id, retry) in &tokens {
             ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
         }
+        let _ = pace_in(&mut ep, addr, now);
         let ns = ep.node_stats();
         assert_eq!(
             (
@@ -1346,13 +1385,8 @@ fn one_address_with_many_ids_holds_no_more_than_the_token_bound() {
                 ns.token_refused,
                 ns.retries_waiting
             ),
-            (
-                MAX_TOKEN_HALF_OPEN,
-                TOKEN_WAIT_PER_IP,
-                extra - TOKEN_WAIT_PER_IP as u64,
-                0
-            ),
-            "one address held more than the token bound and its share of the queue"
+            (MAX_TOKEN_HALF_OPEN, extra as usize, 0, 0),
+            "one address held more than the token bound"
         );
         assert_eq!(
             (ns.half_open, ns.sessions),
@@ -1457,6 +1491,8 @@ fn a_dialer_past_the_token_bound_connects_as_soon_as_a_place_frees() {
         for (from, id, retry) in &tokens {
             d.srv.handle_datagram(fed, d.addr, *from, &mut behind(retry, *id));
         }
+        let paced = pace_in(&mut d.srv, d.addr, fed);
+        d.net.run_for(paced - d.net.now);
         assert_eq!(d.srv.node_stats().token_half_open, MAX_TOKEN_HALF_OPEN - 1);
         // The forgeries end; new ones fill the cap again.
         jump(&mut d, HALF_OPEN_LIFE - 5 * SEC_NS + 500 * MS_NS);
@@ -1472,11 +1508,13 @@ fn a_dialer_past_the_token_bound_connects_as_soon_as_a_place_frees() {
         let (now, to) = (d.net.now, d.addr);
         let up = |d: &Duo| d.net.nodes[0].count(|e| matches!(e, Event::Connected { .. }));
         let up0 = up(&d);
+        let ns0 = d.srv.node_stats();
+        let sent0 = ns0.retries_sent;
         let _ = d.net.nodes[0]
             .connect(now, id.node_id(), ALPN_A, to, Role::Other)
             .unwrap();
         d.drive(MS_NS);
-        assert_eq!(d.srv.node_stats().retries_sent, MAX_TOKEN_HALF_OPEN as u64);
+        assert_eq!(d.srv.node_stats().retries_sent, sent0 + 1);
         // ...which another token flight takes before the dialer's comes back.
         let now = d.net.now;
         let last = retries_for(&mut d.srv, d.addr, now, 9000..9001, |_| ([10, 3, 0, 1], 9).into());
@@ -1486,7 +1524,12 @@ fn a_dialer_past_the_token_bound_connects_as_soon_as_a_place_frees() {
         d.drive(5 * MS_NS);
         let ns = d.srv.node_stats();
         assert_eq!(
-            (ns.token_half_open, ns.token_waiting, ns.token_queued, ns.token_refused),
+            (
+                ns.token_half_open,
+                ns.token_waiting,
+                ns.token_queued - ns0.token_queued,
+                ns.token_refused
+            ),
             (MAX_TOKEN_HALF_OPEN, 1, 1, 0),
             "the dialer waits in the queue: {ns:?}"
         );
@@ -1510,12 +1553,13 @@ fn a_dialer_past_the_token_bound_connects_as_soon_as_a_place_frees() {
             "connected {} ms after the place freed, not at once: {ns:?}",
             (c.saturating_sub(f)) / MS_NS
         );
-        assert_eq!(ns.token_served, 1);
+        assert_eq!(ns.token_served - ns0.token_served, 1);
     });
 }
 
-/// The queue holds at most `TOKEN_WAIT` dialers, and one IP at most `TOKEN_WAIT_PER_IP` of them; the rest are refused
-/// as before (no retry: they resend on their own timer).
+/// The queue holds at most `TOKEN_WAIT` dialers; past it a newcomer is refused (no retry: it resends on its own timer)
+/// unless an address holds at least two more entries than the newcomer's, whose newest entry it then takes. So one
+/// host's burst may fill the queue alone, and a second host still gets places from it.
 #[test]
 fn the_token_queue_is_bounded_and_one_address_holds_a_share_of_it() {
     big_stack(|| {
@@ -1525,25 +1569,39 @@ fn the_token_queue_is_bounded_and_one_address_holds_a_share_of_it() {
             for i in 0..MAX_HALF_OPEN as u64 {
                 feed(&mut ep, addr, now, i, craft(i + 1, 1, 1200));
             }
-            let extra = TOKEN_WAIT as u64 + 3;
-            let n = MAX_TOKEN_HALF_OPEN as u64 + extra;
-            let from = |i: u64| -> SocketAddr {
-                if one_ip && i >= 5000 + MAX_TOKEN_HALF_OPEN as u64 {
+            // The pace goes in at once, the queue fills, three more are refused.
+            let n = (PACE + TOKEN_WAIT) as u64 + 3;
+            let host = |i: u64| -> SocketAddr {
+                if one_ip {
                     ([10, 9, 9, 9], 1000 + i as u16).into()
                 } else {
                     ([10, 1, (i >> 8) as u8, i as u8], 9).into()
                 }
             };
-            let tokens = retries_for(&mut ep, addr, now, 5000..5000 + n, from);
-            assert_eq!(tokens.len() as u64, n);
+            let tokens = retries_for(&mut ep, addr, now, 5000..5000 + n, host);
+            // Two flights from a second host, then one more from the first, behind tokens taken now.
+            let other = retries_for(&mut ep, addr, now, 9000..9002, |i| ([10, 7, 7, 7], i as u16).into());
+            let late = retries_for(&mut ep, addr, now, 9100..9101, host);
+            assert_eq!(tokens.len() + other.len() + late.len(), n as usize + 3);
             for (from, id, retry) in &tokens {
                 ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
             }
             let ns = ep.node_stats();
-            let held = if one_ip { TOKEN_WAIT_PER_IP } else { TOKEN_WAIT };
             assert_eq!(
                 (ns.token_half_open, ns.token_waiting, ns.token_refused),
-                (MAX_TOKEN_HALF_OPEN, held, extra - held as u64),
+                (PACE, TOKEN_WAIT, 3),
+                "one IP {one_ip}: {ns:?}"
+            );
+            for (from, id, retry) in other.iter().chain(&late) {
+                ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
+            }
+            let ns = ep.node_stats();
+            // One host holds the whole queue: the second host's two take places from it, the first host's next is
+            // refused. Many hosts with one entry each: nobody holds two more than the newcomer, all three are refused.
+            let (evicted, refused) = if one_ip { (2, 4) } else { (0, 6) };
+            assert_eq!(
+                (ns.token_waiting, ns.token_evicted, ns.token_refused),
+                (TOKEN_WAIT, evicted, refused),
                 "one IP {one_ip}: {ns:?}"
             );
         }

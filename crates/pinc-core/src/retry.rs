@@ -8,15 +8,21 @@
 //! `rx.rs` admits the flight past the cap and leaves it out of the count, as it does a resumption. The session is
 //! still unauthenticated: it lives `HALF_OPEN_LIFE` and takes a slot of the table, which bounds it.
 //!
-//! A flight behind a token that opens but finds the sessions behind tokens at their bound waits instead of being
-//! refused: its address and ids go to a queue of at most [`TOKEN_WAIT`] entries, made at setup, and as the bound frees
-//! the oldest waiting dialer gets a new retry, so it sends its flight again at once instead of waiting out its own
-//! resend timer. One address (the IP, any port) holds at most [`TOKEN_WAIT_PER_IP`] entries, so one host cannot fill
-//! the queue; an entry older than [`TOKEN_LIFE_S`] is dropped unserved (its dialer has resent by then).
+//! A flight behind a token that opens but cannot be admitted now (the sessions behind tokens are at their bound, or the
+//! pace of token admissions is spent, see `rx.rs`) waits instead of being refused: its address and ids go to a queue
+//! of at most [`TOKEN_WAIT`] entries, made at setup. As the bound and the pace allow, the oldest waiting dialer gets a
+//! new retry and a promise: its flight behind that retry is admitted when it comes (within [`PROMISE_LIFE`]), ahead
+//! of any other, so it sends its flight again at once instead of waiting out its own resend timer. An entry older than
+//! [`TOKEN_LIFE_S`] is dropped unserved (its dialer has resent by then).
 //!
-//! Invariants: nothing is held per peer but the waiting queue's entries. A retry waits in a ring of at most [`RETRIES`] entries until `poll_transmit`
-//! sends it through the ledger, which keeps what an address is sent within three times what it sent; a full ring
-//! takes no more, and that dialer resends on its own timer. The key is drawn the first time the cap refuses a flight,
+//! Share of an address: while the queue has room any address may wait. A full queue takes a newcomer only by evicting
+//! the newest entry of the address (the IP, any port) that holds the most, and only while that address holds at least
+//! two more than the newcomer's: so one host's burst may use the whole queue while it is alone, and every other host
+//! that comes gets places taken back from it until the shares are level. A newcomer the rule refuses is refused.
+//!
+//! Invariants: nothing is held per peer but the waiting queue's entries and the promises. A retry waits in a ring of at
+//! most [`RETRIES`] entries until `poll_transmit` sends it through the ledger, which keeps what an address is sent
+//! within three times what it sent; a full ring takes no more, and that dialer resends on its own timer. The key is drawn the first time the cap refuses a flight,
 //! so an endpoint that never reaches its cap draws nothing; while no key is drawn (or the randomness failed) no retry
 //! is sent and no token opens.
 
@@ -29,10 +35,13 @@ use pinc_wire::Writer;
 
 /// The most retries waiting to be sent.
 pub const RETRIES: usize = 32;
-/// The most dialers waiting for a place under the token bound.
-pub const TOKEN_WAIT: usize = 32;
-/// The most of them one IP address may hold.
-pub const TOKEN_WAIT_PER_IP: usize = TOKEN_WAIT / 8;
+/// The most dialers waiting to be admitted behind their token: twice the token bound, so a burst past the half-open
+/// cap that a host's accept room lets in waits whole.
+pub const TOKEN_WAIT: usize = 2 * crate::rx::MAX_TOKEN_HALF_OPEN;
+/// The most served dialers whose flight is still to come (one per retry the ring holds).
+pub const PROMISES: usize = RETRIES;
+/// How long a promise holds its place: 1 s, past the round trip of the retry on any path a handshake completes on.
+pub const PROMISE_LIFE: u64 = 1_000_000_000;
 /// How long a token opens after the second it was made, in seconds.
 pub const TOKEN_LIFE_S: u32 = 10;
 /// The bytes of the tag.
@@ -52,16 +61,32 @@ struct Pending {
     at: u32,
 }
 
+/// What became of a dialer sent to the token queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// It waited already.
+    Already,
+    /// It waits now.
+    Queued,
+    /// It waits now, in the place of another address's newest entry.
+    Evicted,
+    /// The queue is full and its address may take no place from another.
+    Refused,
+}
+
 /// The key and the retries waiting to leave, oldest at `head`.
 pub(crate) struct Retries {
     key: Option<[u8; 32]>,
     ring: [Option<Pending>; RETRIES],
     head: usize,
     len: usize,
-    /// The dialers waiting for a place under the token bound, oldest at `whead`.
-    wait: [Option<Pending>; TOKEN_WAIT],
-    whead: usize,
+    /// The dialers waiting to be admitted behind their token, each with the order it came in and how many entries its
+    /// IP holds (kept on every change, so the share rule reads it without a count).
+    wait: [Option<(Pending, u64, u16)>; TOKEN_WAIT],
     wlen: usize,
+    wseq: u64,
+    /// The served dialers whose flight is still to come: address, id and the end of the promise.
+    promised: [Option<(SocketAddr, ConnId, u64)>; PROMISES],
 }
 
 /// The second of the endpoint's clock `now` (nanoseconds), wrapping every 136 years.
@@ -109,8 +134,9 @@ impl Retries {
             head: 0,
             len: 0,
             wait: [None; TOKEN_WAIT],
-            whead: 0,
             wlen: 0,
+            wseq: 0,
+            promised: [None; PROMISES],
         }
     }
 
@@ -185,19 +211,13 @@ impl Retries {
         (header.write(&mut w, 0).is_ok() && w.put_slice(&token).is_ok()).then(|| (p.local, p.remote, w.written().len()))
     }
 
-    /// How many dialers wait for a place under the token bound.
+    /// How many dialers wait to be admitted behind their token.
     pub(crate) const fn token_waiting(&self) -> usize {
         self.wlen
     }
 
-    /// The waiting entries, oldest first.
-    fn waiters(&self) -> impl Iterator<Item = &Pending> {
-        (0..self.wlen).filter_map(move |k| self.wait.get((self.whead + k) % TOKEN_WAIT)?.as_ref())
-    }
-
-    /// Queue a dialer whose flight behind an opened token found the token bound full: from `remote` to `local`, its own
-    /// id `dcid` and the id it chose, `odcid`. Returns whether it waits now (already waiting included); not with a full
-    /// queue or when its IP holds [`TOKEN_WAIT_PER_IP`] entries already.
+    /// Queue a dialer whose flight behind an opened token cannot be admitted now: from `remote` to `local`, its own id
+    /// `dcid` and the id it chose, `odcid`. A full queue takes it only by the module's share of an address.
     pub(crate) fn wait(
         &mut self,
         now: u64,
@@ -205,40 +225,148 @@ impl Retries {
         remote: SocketAddr,
         dcid: ConnId,
         odcid: ConnId,
-    ) -> bool {
-        if self.waiters().any(|p| p.remote == remote && p.odcid == odcid) {
-            return true;
-        }
+    ) -> Wait {
         let ip = remote.ip();
-        if self.wlen == TOKEN_WAIT || self.waiters().filter(|p| p.remote.ip() == ip).count() >= TOKEN_WAIT_PER_IP {
-            return false;
+        let (mut own, mut free) = (0u16, None);
+        for (k, cell) in self.wait.iter().enumerate() {
+            match cell {
+                Some((p, _, _)) if p.remote == remote && p.odcid == odcid => return Wait::Already,
+                Some((p, _, n)) if p.remote.ip() == ip => own = *n,
+                Some(_) => {}
+                None => free = free.or(Some(k)),
+            }
         }
-        let Some(cell) = self.wait.get_mut((self.whead + self.wlen) % TOKEN_WAIT) else {
-            return false;
+        let evicted = free.is_none();
+        let at = if let Some(k) = free {
+            k
+        } else {
+            let Some(k) = self.evictee(own) else {
+                return Wait::Refused;
+            };
+            // The evicted entry is another IP's: `most >= own + 2` leaves `own` as it was.
+            self.take_waiter(k);
+            k
         };
-        *cell = Some(Pending {
-            local,
-            remote,
-            dcid,
-            odcid,
-            at: second(now),
-        });
+        self.bump(ip, true);
+        let Some(cell) = self.wait.get_mut(at) else {
+            return Wait::Refused;
+        };
+        self.wseq += 1;
+        *cell = Some((
+            Pending {
+                local,
+                remote,
+                dcid,
+                odcid,
+                at: second(now),
+            },
+            self.wseq,
+            own + 1,
+        ));
         self.wlen += 1;
-        true
+        if evicted { Wait::Evicted } else { Wait::Queued }
     }
 
-    /// A place under the token bound is free: the oldest waiting dialer gets a new retry, while the retry ring has room.
-    /// Entries older than [`TOKEN_LIFE_S`] are dropped on the way. Returns whether a dialer was served.
+    /// Count one entry more (`up`) or less for every waiting entry of `ip`.
+    fn bump(&mut self, ip: core::net::IpAddr, up: bool) {
+        for (p, _, n) in self.wait.iter_mut().flatten() {
+            if p.remote.ip() == ip {
+                *n = if up { n.saturating_add(1) } else { n.saturating_sub(1) };
+            }
+        }
+    }
+
+    /// Take waiting entry `k` off the queue.
+    fn take_waiter(&mut self, k: usize) -> Option<Pending> {
+        let (p, _, _) = self.wait.get_mut(k).and_then(Option::take)?;
+        self.wlen -= 1;
+        self.bump(p.remote.ip(), false);
+        Some(p)
+    }
+
+    /// The place a newcomer whose IP holds `own` entries takes in a full queue: the newest entry of the IP that holds
+    /// the most, when that is at least `own + 2`.
+    fn evictee(&self, own: u16) -> Option<usize> {
+        let entries = || {
+            self.wait
+                .iter()
+                .enumerate()
+                .filter_map(|(k, c)| c.as_ref().map(|(p, seq, n)| (k, p, *seq, *n)))
+        };
+        let (_, top, _, most) = entries().max_by_key(|(_, _, seq, n)| (*n, *seq))?;
+        if most < own.saturating_add(2) {
+            return None;
+        }
+        let ip = top.remote.ip();
+        entries()
+            .filter(|(_, p, _, _)| p.remote.ip() == ip)
+            .max_by_key(|(_, _, seq, _)| *seq)
+            .map(|(k, _, _, _)| k)
+    }
+
+    /// The pace and the bound let one more dialer in: the oldest waiting one gets a new retry and a promise, while the
+    /// retry ring and the promises have room. Entries older than [`TOKEN_LIFE_S`] are dropped on the way. Returns
+    /// whether a dialer was served.
     pub(crate) fn serve(&mut self, now: u64) -> bool {
+        self.expire_promises(now);
         while self.wlen > 0 && !self.full() {
-            let p = self.wait.get_mut(self.whead).and_then(Option::take);
-            self.whead = (self.whead + 1) % TOKEN_WAIT;
-            self.wlen -= 1;
-            if let Some(p) = p.filter(|p| second(now).wrapping_sub(p.at) <= TOKEN_LIFE_S) {
-                return self.push(now, p.local, p.remote, p.dcid, p.odcid);
+            let Some(promise) = self.promised.iter().position(Option::is_none) else {
+                return false;
+            };
+            let oldest = self
+                .wait
+                .iter()
+                .enumerate()
+                .filter_map(|(k, c)| c.as_ref().map(|(_, seq, _)| (k, *seq)));
+            let Some((k, _)) = oldest.min_by_key(|(_, seq)| *seq) else {
+                return false;
+            };
+            let Some(p) = self.take_waiter(k) else { return false };
+            if second(now).wrapping_sub(p.at) <= TOKEN_LIFE_S && self.push(now, p.local, p.remote, p.dcid, p.odcid) {
+                if let Some(cell) = self.promised.get_mut(promise) {
+                    *cell = Some((p.remote, p.odcid, now.saturating_add(PROMISE_LIFE)));
+                }
+                return true;
             }
         }
         false
+    }
+
+    /// Drop the promises whose flight did not come in time.
+    pub(crate) fn expire_promises(&mut self, now: u64) {
+        for cell in &mut self.promised {
+            if cell.is_some_and(|(_, _, until)| until <= now) {
+                *cell = None;
+            }
+        }
+    }
+
+    /// How many promises are kept, a lapsed one included until the next serve drops it.
+    pub(crate) fn promised(&self) -> usize {
+        self.promised.iter().flatten().count()
+    }
+
+    /// When the first kept promise lapses.
+    pub(crate) fn promise_next(&self) -> Option<u64> {
+        self.promised.iter().flatten().map(|(_, _, until)| *until).min()
+    }
+
+    /// How many promises hold a place now.
+    pub(crate) fn promises(&self, now: u64) -> usize {
+        self.promised
+            .iter()
+            .flatten()
+            .filter(|(_, _, until)| *until > now)
+            .count()
+    }
+
+    /// The flight from `remote` naming `odcid` was promised its place: take the promise. Returns whether it was.
+    pub(crate) fn redeem(&mut self, now: u64, remote: &SocketAddr, odcid: &ConnId) -> bool {
+        let hit = self
+            .promised
+            .iter_mut()
+            .find(|c| c.is_some_and(|(r, o, until)| r == *remote && o == *odcid && until > now));
+        hit.map(Option::take).is_some()
     }
 
     /// Whether `token` opens for a first flight from `remote` naming `odcid` at `now`: this endpoint's key made it for

@@ -379,8 +379,9 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         };
         let [code, admitted, c, resume, room, owed] = steps[0];
         assert_eq!((code, c as usize), (0, count0), "the decision did not use the count");
-        // resume: 1 a ticket that opens, 2 a retry token that opens while the token bound has room, either exempting
-        // the flight from the cap, 3 a token that opens past that bound, exempting it from nothing
+        // resume: 1 a ticket that opens, 2 a retry token that opens past the cap while the token bound has room, either
+        // exempting the flight from the cap, 3 a token that opens and exempts it from nothing: under the cap, past the
+        // bound, or held by the pace or the queue
         assert!(
             resume <= 3 && (resume != 1 || kind == 6),
             "a resumption that is no Hello"
@@ -397,8 +398,8 @@ impl<const K: usize, const D: usize> Rec<K, D> {
             "a token exempted a flight past the token bound"
         );
         assert!(
-            resume != 3 || tcount0 >= tcap,
-            "a token that opened did not exempt a flight below the token bound"
+            resume != 2 || count0 >= cap,
+            "a token exempted a flight under the cap, where it needs nothing"
         );
         let open = owed < room;
         if admitted >= 2 {

@@ -826,16 +826,20 @@ pub struct NodeStats {
     /// Unauthenticated sessions admitted on a retry token and not established yet: they count against their own bound,
     /// the smaller of [`MAX_TOKEN_HALF_OPEN`](crate::MAX_TOKEN_HALF_OPEN) and a quarter of the room the host left.
     pub token_half_open: usize,
-    /// First flights behind a token that opened, refused because the sessions behind tokens filled their bound and the
-    /// half-open cap was full, and the queue of dialers waiting for a place was full or held its IP's share: no new
-    /// retry answers them, and the dialer resends on its own timer.
+    /// First flights behind a token that opened and could not wait: the queue of dialers waiting for a place was full
+    /// and no IP in it held two entries more than theirs. No new retry answers them, and the dialer resends on its own
+    /// timer.
     pub token_refused: u64,
-    /// Dialers waiting for a place under the token bound now (at most `TOKEN_WAIT`, `TOKEN_WAIT_PER_IP` per IP).
+    /// Dialers waiting to be admitted behind their token now (at most `TOKEN_WAIT`).
     pub token_waiting: usize,
-    /// Flights behind an opened token that found the bound full and were queued to wait for a place.
+    /// Flights behind an opened token past the half-open cap that the token bound, the pace of token admissions or the
+    /// dialers already waiting held back, queued to wait.
     pub token_queued: u64,
-    /// Waiting dialers sent a new retry as a place freed, oldest first.
+    /// Waiting dialers sent a new retry as a place under the cap, or under the bound at the pace, freed, oldest first.
     pub token_served: u64,
+    /// Waiting entries a full queue gave up to a newcomer: the newest of the IP that held the most, two or more over the
+    /// newcomer's IP.
+    pub token_evicted: u64,
     /// The bytes the sessions in their first window have in flight together. While two sessions or more hold some,
     /// data leaves only within [`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows); a packet a
     /// connection must send whatever its window (a probe, a PING, a control frame) is never held.

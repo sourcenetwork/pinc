@@ -51,6 +51,7 @@ use pinc_wire::Reader;
 use crate::endpoint::{CID_LEN, MAX_DATAGRAM, env, ep_impl, lent};
 use crate::orphan::ORPHAN_MAX;
 use crate::relay_net::is_relay_addr;
+use crate::retry::Wait;
 use crate::slot::State;
 use crate::trace::trace;
 
@@ -61,6 +62,9 @@ pub const MAX_HALF_OPEN: usize = 256;
 /// The most unauthenticated sessions admitted behind a retry token, beside the [`MAX_HALF_OPEN`]: half as many, so the
 /// two together hold at most 384 slots.
 pub const MAX_TOKEN_HALF_OPEN: usize = MAX_HALF_OPEN / 2;
+/// The least token admissions a pace interval lets in past the cap (`token_pace`): two initial windows, as the budget
+/// of first windows of a host with Linux's stock socket buffer holds.
+pub const TOKEN_PACE_MIN: usize = 2;
 /// How long an unauthenticated session lives on a node that is not thin (30 s), until it answers as a responder. It
 /// lives as long as an unestablished handshake may last ([`connect_limit`]), so a thin node keeps it twice as long.
 pub const HALF_OPEN_LIFE: u64 = connect_limit(false);
@@ -429,23 +433,36 @@ ep_impl! {
         // the room, so the two counts leave the room's last quarter to peers that resume. Past it the flight goes to
         // the cap as any other.
         let opened = !resume && echoed(buf).0.is_some_and(|t| self.retries.opens(now, &remote, &first.odcid, &t));
-        let token_room = self.token_half_open < MAX_TOKEN_HALF_OPEN.min(self.backlog_room / 4);
-        let token = opened && token_room;
+        let token_room = self.token_half_open < self.token_bound();
         // Sessions whose peer is not authenticated yet hold at most half of that room (rounded up): what first flights
         // that never finish can reserve leaves the other half to peers that resume with a ticket.
-        let cap = MAX_HALF_OPEN.min(self.backlog_room.div_ceil(2));
+        let cap = self.half_open_cap();
+        // Under the cap a flight behind a token goes in as any flight does and takes the cap's place: were it exempt
+        // there, every place the cap frees would let every waiting token flight in at once. Past the cap, the sessions
+        // behind tokens come at a pace (`token_pace`): a flight the queue served was promised its place and goes in;
+        // another goes in while nobody waits, a place under the bound is not promised and the pace has room; else it
+        // waits in the queue.
+        let promised = opened && self.retries.redeem(now, &remote, &first.odcid);
+        let token = opened
+            && token_room
+            && self.half_open >= cap
+            && (promised || (self.retries.token_waiting() == 0 && self.token_place(now) && self.token_pace_take(now)));
         let admitted = resume || token || self.half_open < cap;
         let exempt = if resume { 1 } else if token { 2 } else if opened { 3 } else { 0 };
         self.note_first(now, u64::from(admitted), exempt);
         if !admitted {
             if opened {
-                // Behind a token that opened, past the token bound and the cap: the dialer waits in the token queue
-                // for a place (`retry`), served oldest first as one frees; a full queue or IP share refuses it, with no
-                // new retry, so no token loops.
-                if self.retries.wait(now, local, remote, first.scid, first.odcid) {
-                    self.counters.token_queued += 1;
-                } else {
-                    self.counters.token_refused += 1;
+                // Behind a token that opened, past the cap, held back by the token bound or the pace: the dialer waits in
+                // the token queue (`retry`), served oldest first as the bound and the pace allow; a full queue its
+                // address may take no place in refuses it, with no new retry, so no token loops.
+                match self.retries.wait(now, local, remote, first.scid, first.odcid) {
+                    Wait::Already => {}
+                    Wait::Queued => self.counters.token_queued += 1,
+                    Wait::Evicted => {
+                        self.counters.token_queued += 1;
+                        self.counters.token_evicted += 1;
+                    }
+                    Wait::Refused => self.counters.token_refused += 1,
                 }
             } else if token_room && self.retries.keyed(&mut self.drbg) {
                 // At the cap, a flight that met its floor and the room gets a retry token instead of a session, while
@@ -488,7 +505,7 @@ ep_impl! {
     /// Record the decision on a first message: `admitted` 1 a session may start, 0 refused (the floor, the room or the
     /// cap), 2 answered with a reject because the prekey or ticket is not held, 3 dropped without an answer; `exempt`
     /// what exempts it from the cap, 0 nothing, 1 a ticket that opens, 2 a retry token that opens, 3 a retry token that
-    /// opens but finds the token bound full (it does not exempt the flight).
+    /// opens but does not exempt the flight (under the cap, or with the token bound full or the pace spent).
     #[cfg_attr(
         not(feature = "trace"),
         allow(unused_variables, clippy::unused_self, reason = "only the trace reads them")
@@ -501,6 +518,116 @@ ep_impl! {
             room: self.backlog_room.min(i32::MAX as usize) as u64,
             owed: self.owed as u64,
         });
+    }
+
+    /// The bound of the sessions behind tokens: [`MAX_TOKEN_HALF_OPEN`] and a quarter of the room, rounded down.
+    pub(crate) fn token_bound(&self) -> usize {
+        MAX_TOKEN_HALF_OPEN.min(self.backlog_room / 4)
+    }
+
+    /// The half-open cap: half of the room, rounded up, and never more than [`MAX_HALF_OPEN`].
+    fn half_open_cap(&self) -> usize {
+        MAX_HALF_OPEN.min(self.backlog_room.div_ceil(2))
+    }
+
+    /// The free places a served dialer may take: those under the half-open cap, which need no pace, and those under the
+    /// token bound, which the pace lets in. The promises made take them first.
+    fn token_places(&self) -> (usize, usize) {
+        (
+            self.half_open_cap().saturating_sub(self.half_open),
+            self.token_bound().saturating_sub(self.token_half_open),
+        )
+    }
+
+    /// Whether a place is free and not promised to a served dialer.
+    fn token_place(&self, now: u64) -> bool {
+        let (cap, bound) = self.token_places();
+        self.retries.promises(now) < cap + bound
+    }
+
+    /// The token admissions a pace interval lets in: as many as the budget of first windows holds initial windows, so
+    /// the sessions a burst brings in behind tokens send no more in a round trip than the responder's socket takes at
+    /// once; at least [`TOKEN_PACE_MIN`], at most [`MAX_TOKEN_HALF_OPEN`]. With the budget off there is no pace either:
+    /// the bound alone holds the token sessions.
+    pub(crate) fn token_pace(&self) -> usize {
+        let cap = self.first_cap();
+        if cap == 0 {
+            return MAX_TOKEN_HALF_OPEN;
+        }
+        let windows = usize::try_from(cap / pinc_transport::recovery::INITIAL_CWND).unwrap_or(usize::MAX);
+        windows.clamp(TOKEN_PACE_MIN, MAX_TOKEN_HALF_OPEN)
+    }
+
+    /// The pace interval: a round trip of the node, the larger of its peak (`tgr`, which every session's samples move,
+    /// the responder's own included) and its handshake average (`lrtt`), at least
+    /// [`FIRST_FLOOR`](crate::first::FIRST_FLOOR) (also before any sample) and at most
+    /// [`FIRST_LIFE`](crate::first::FIRST_LIFE).
+    fn token_interval(&self) -> u64 {
+        let rtt = self.rtt.tgr().max(self.rtt.lrtt());
+        rtt.clamp(crate::first::FIRST_FLOOR, crate::first::FIRST_LIFE)
+    }
+
+    /// Start a new pace interval when the current one is over.
+    fn token_pace_roll(&mut self, now: u64) {
+        if now >= self.token_pace_at.saturating_add(self.token_interval()) {
+            self.token_pace_at = now;
+            self.token_pace_used = 0;
+        }
+    }
+
+    /// Take one token admission of the pace. Returns whether the pace had room.
+    fn token_pace_take(&mut self, now: u64) -> bool {
+        self.token_pace_roll(now);
+        let room = self.token_pace_used < self.token_pace();
+        self.token_pace_used += usize::from(room);
+        room
+    }
+
+    /// When a waiting dialer may next be served, if one waits for the clock: for a promise to lapse while the promises
+    /// fill the free places, or for the next pace interval while the places under the cap are promised and this
+    /// interval's pace is spent. A dialer that waits for a place waits for no clock: the session that ends or finishes
+    /// its handshake frees it, and the next poll serves it.
+    pub(crate) fn token_pace_next(&self) -> Option<u64> {
+        let (cap, bound) = self.token_places();
+        if self.retries.token_waiting() == 0 || cap + bound == 0 {
+            return None;
+        }
+        let promised = self.retries.promised();
+        if promised >= cap + bound {
+            return self.retries.promise_next();
+        }
+        (promised >= cap && self.token_pace_used >= self.token_pace())
+            .then(|| self.token_pace_at.saturating_add(self.token_interval()))
+    }
+
+    /// Whether a waiting dialer can be served at the next poll: a place is free, under the cap or else under the bound
+    /// with the pace not spent.
+    pub(crate) fn token_ready(&self) -> bool {
+        let (cap, bound) = self.token_places();
+        let promised = self.retries.promised();
+        self.retries.token_waiting() > 0
+            && promised < cap + bound
+            && (promised < cap || self.token_pace_used < self.token_pace())
+    }
+
+    /// Serve the waiting dialers, oldest first, as the free places let in: each gets a new retry and a promise of its
+    /// place. A place under the cap is given at once; a place under the token bound only while the pace has room.
+    pub(crate) fn token_serve(&mut self, now: u64) {
+        self.retries.expire_promises(now);
+        if self.retries.token_waiting() == 0 {
+            return;
+        }
+        self.token_pace_roll(now);
+        while self.retries.token_waiting() > 0 {
+            let (cap, bound) = self.token_places();
+            let promised = self.retries.promised();
+            let paced = promised >= cap;
+            if promised >= cap + bound || (paced && self.token_pace_used >= self.token_pace()) || !self.retries.serve(now) {
+                return;
+            }
+            self.token_pace_used += usize::from(paced);
+            self.counters.token_served += 1;
+        }
     }
 
     /// Whether the ring of retries is full: a host that reads many datagrams before it sends sends first, so every
