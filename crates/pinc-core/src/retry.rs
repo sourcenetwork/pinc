@@ -74,6 +74,17 @@ pub(crate) enum Wait {
     Refused,
 }
 
+/// A dialer waiting behind its token, with the order it came in and how many entries its IP holds.
+type Waiting = Option<(Pending, u64, u16)>;
+
+/// The waiting queue's [`TOKEN_WAIT`] entries. With `alloc` they are on the heap, made once at setup: inline they would
+/// make every endpoint about 32 KB larger, a third of its size.
+#[cfg(feature = "alloc")]
+type WaitQueue = alloc::boxed::Box<[Waiting]>;
+/// The waiting queue's [`TOKEN_WAIT`] entries, inline in an endpoint built without `alloc`.
+#[cfg(not(feature = "alloc"))]
+type WaitQueue = [Waiting; TOKEN_WAIT];
+
 /// The key and the retries waiting to leave, oldest at `head`.
 pub(crate) struct Retries {
     key: Option<[u8; 32]>,
@@ -82,7 +93,7 @@ pub(crate) struct Retries {
     len: usize,
     /// The dialers waiting to be admitted behind their token, each with the order it came in and how many entries its
     /// IP holds (kept on every change, so the share rule reads it without a count).
-    wait: [Option<(Pending, u64, u16)>; TOKEN_WAIT],
+    wait: WaitQueue,
     wlen: usize,
     wseq: u64,
     /// The served dialers whose flight is still to come: address, id and the end of the promise.
@@ -126,13 +137,16 @@ fn tag(key: &[u8; 32], at: u32, remote: &SocketAddr, odcid: &ConnId) -> Option<[
 }
 
 impl Retries {
-    /// No key and no retry waiting.
-    pub(crate) const fn new() -> Self {
+    /// No key and no retry waiting; the waiting queue's [`TOKEN_WAIT`] entries are made here, all empty.
+    pub(crate) fn new() -> Self {
         Self {
             key: None,
             ring: [None; RETRIES],
             head: 0,
             len: 0,
+            #[cfg(feature = "alloc")]
+            wait: alloc::vec![None; TOKEN_WAIT].into_boxed_slice(),
+            #[cfg(not(feature = "alloc"))]
             wait: [None; TOKEN_WAIT],
             wlen: 0,
             wseq: 0,
