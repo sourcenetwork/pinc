@@ -229,6 +229,10 @@ fn small_memory() -> Resources<'static, NoSource, 1, 2, 16> {
 }
 
 fn big_server(now: u64) -> (Box<BigEp>, SocketAddr) {
+    big_server_with(now, EndpointConfig::new(5))
+}
+
+fn big_server_with(now: u64, cfg: EndpointConfig) -> (Box<BigEp>, SocketAddr) {
     let kp = Keypair::from_seed(IdentityAlg::Ed25519, &[7u8; 32]).unwrap();
     let id = LocalIdentity::from_keypair(&kp, KeyHandle(1)).unwrap();
     let v: Vec<BigSlot> = (0..BK).map(|_| Slot::new(small_memory())).collect();
@@ -238,7 +242,7 @@ fn big_server(now: u64) -> (Box<BigEp>, SocketAddr) {
         Caps(Software, true),
         Drbg::new(&[3; 32]),
         id,
-        EndpointConfig::new(5),
+        cfg,
         Box::leak(slots),
     ));
     assert!(ep.register_alpn(ALPN_A));
@@ -480,10 +484,15 @@ struct Duo {
 
 impl Duo {
     fn new() -> Self {
+        Self::with(EndpointConfig::new(5))
+    }
+
+    /// A duo whose server runs with `cfg`.
+    fn with(cfg: EndpointConfig) -> Self {
         let mut net = CoreNet::new(MS_NS);
         net.add(2);
         net.capture = true;
-        let (srv, addr) = big_server(net.now);
+        let (srv, addr) = big_server_with(net.now, cfg);
         Self {
             net,
             srv,
@@ -1198,7 +1207,11 @@ fn a_flood_past_the_cap_holds_nothing_but_a_bounded_ring_of_small_retries() {
         }
         assert_eq!(sent, RETRIES);
         let ns = ep.node_stats();
-        assert_eq!((ns.retries_sent, ns.retries_waiting), (RETRIES as u64, 0));
+        assert_eq!(
+            (ns.retries_sent, ns.retries_waiting, ns.datagrams_out),
+            (RETRIES as u64, 0, RETRIES as u64),
+            "each retry is one datagram out"
+        );
     });
 }
 
@@ -1405,7 +1418,10 @@ const FLOOD: usize = 32;
 #[test]
 fn a_flood_of_unfinished_first_flights_leaves_room_for_validated_answers() {
     big_stack(|| {
-        let mut d = Duo::new();
+        // The budget is off by default; this server sets it.
+        let mut cfg = EndpointConfig::new(5);
+        cfg.first_windows = FIRST_WINDOWS;
+        let mut d = Duo::with(cfg);
         let first = d.dial();
         d.hang_up(first);
         let fresh = d.net.add(3);

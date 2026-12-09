@@ -146,7 +146,6 @@ ep_impl! {
         while let Some((local, remote, len)) = self.retries.pop(out) {
             if self.gate(now, remote, len, 1) {
                 self.counters.retries_sent += 1;
-                self.counters.datagrams_out += 1;
                 return Some(Transmit { local, remote, len, segment_size: len });
             }
         }
