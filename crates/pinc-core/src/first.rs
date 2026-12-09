@@ -13,7 +13,8 @@
 //! fit waits, in order, for the room to grow: its first flight is kept in its session, so the dialer resends nothing.
 //! The budget is never below one initial window. Off by default because the answers that wait add their wait to the
 //! dialer's handshake, which most hosts, whose bursts fit their socket, would only pay for; a host whose dialers come
-//! by the hundred into a small receive buffer sets it ([`first_windows_for`]).
+//! by the hundred into a small receive buffer sets it ([`first_windows_for`]), as the `pinc` facade does when its host
+//! gives the socket's receive buffer (`Builder::recv_buffer`).
 //!
 //! An answer to a first flight from an address nothing validated (no retry token opened for it, no resumption) may
 //! reserve only half the budget together with the other unvalidated ones, and at least one window: a flood of spoofed

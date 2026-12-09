@@ -354,11 +354,13 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
         self
     }
 
-    /// The receive buffer of the host's socket in bytes, as the system reports it (`SO_RCVBUF`). The endpoint then
-    /// answers at once only as many dialers as half of it holds the initial windows of (the kernel charges a datagram
-    /// about twice its bytes), and the rest a moment later as those windows arrive: a burst of dialers no longer
-    /// overflows the socket with the windows they send behind their Finish (pinc#427). Not set, the endpoint assumes
-    /// four windows (176,000 bytes); never fewer than one, so a dialer alone is answered at once.
+    /// The receive buffer of the host's socket in bytes, as the system reports it (`SO_RCVBUF`). Setting it turns the
+    /// budget of first windows on: the endpoint answers at once only as many dialers as half of it holds the initial
+    /// windows of (the kernel charges a datagram about twice its bytes), and the rest a moment later as those windows
+    /// arrive, so a burst of dialers no longer overflows the socket with the windows they send behind their Finish
+    /// (pinc#427); it also sizes the pace of token admissions past the half-open cap. The cost: an answer that waits
+    /// adds its wait to its dialer's handshake, so a few dialers at once into a slow path connect later. Not set, the
+    /// budget is off and the pace is four windows (176,000 bytes).
     #[must_use]
     pub const fn recv_buffer(mut self, bytes: usize) -> Self {
         self.recv_buffer = bytes;
