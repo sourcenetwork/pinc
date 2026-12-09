@@ -16,9 +16,10 @@
 //! [`TOKEN_LIFE_S`] is dropped unserved (its dialer has resent by then).
 //!
 //! Share of an address: while the queue has room any address may wait. A full queue takes a newcomer only by evicting
-//! the newest entry of the address (the IP, any port) that holds the most, and only while that address holds at least
-//! two more than the newcomer's: so one host's burst may use the whole queue while it is alone, and every other host
-//! that comes gets places taken back from it until the shares are level. A newcomer the rule refuses is refused.
+//! the newest entry of the address that holds the most, and only while that address holds at least two more than the
+//! newcomer's: so one host's burst may use the whole queue while it is alone, and every other host that comes gets
+//! places taken back from it until the shares are level. A newcomer the rule refuses is refused. An address is an IPv4
+//! address (any port) or an IPv6 /64, the least a host is given: one holder of a /64 has as many addresses as it likes.
 //!
 //! Invariants: nothing is held per peer but the waiting queue's entries and the promises. A retry waits in a ring of at
 //! most [`RETRIES`] entries until `poll_transmit` sends it through the ledger, which keeps what an address is sent
@@ -33,13 +34,18 @@ use pinc_security::ConnId;
 use pinc_transport::packet::{LongHeader, LongType, RETRY_TOKEN_LEN};
 use pinc_wire::Writer;
 
-/// The most retries waiting to be sent.
-pub const RETRIES: usize = 32;
-/// The most dialers waiting to be admitted behind their token: twice the token bound, so a burst past the half-open
-/// cap that a host's accept room lets in waits whole.
-pub const TOKEN_WAIT: usize = 2 * crate::rx::MAX_TOKEN_HALF_OPEN;
-/// The most served dialers whose flight is still to come (one per retry the ring holds).
-pub const PROMISES: usize = RETRIES;
+// vertexia: the reference model has no retry: a first flight past `MAX_UNAUTH` is dropped in silence and the dialer
+// resends on its own timer, and the paper names this ("no token to issue, keep or check"). This is a deliberate
+// departure (pinc#157): a third long packet type, `LongType::Retry`, whose 20-byte token lets a burst past the cap come
+// back at once. An endpoint without it drops the packet as malformed and its dialer resends on its timer, as before.
+// Upgrade path: none needed; the token is checked only by the endpoint that made it.
+/// The most retries waiting to be sent (`PINC_RETRIES` in the build, see [`sizes`](crate::sizes)).
+pub const RETRIES: usize = crate::sizes::size!("PINC_RETRIES", 32, 1);
+/// The most dialers waiting to be admitted behind their token (`PINC_TOKEN_WAIT`): by default twice the token bound,
+/// so a burst past the half-open cap that a host's accept room lets in waits whole.
+pub const TOKEN_WAIT: usize = crate::sizes::size!("PINC_TOKEN_WAIT", 2 * crate::rx::MAX_TOKEN_HALF_OPEN, 1);
+/// The most served dialers whose flight is still to come (`PINC_PROMISES`): by default one per retry the ring holds.
+pub const PROMISES: usize = crate::sizes::size!("PINC_PROMISES", RETRIES, 1);
 /// How long a promise holds its place: 1 s, past the round trip of the retry on any path a handshake completes on.
 pub const PROMISE_LIFE: u64 = 1_000_000_000;
 /// How long a token opens after the second it was made, in seconds.
@@ -107,6 +113,21 @@ pub(crate) struct Retries {
 )]
 const fn second(now: u64) -> u32 {
     (now / 1_000_000_000) as u32
+}
+
+/// The address whose share of the queue an entry from `remote` counts in: the IPv4 address, or the /64 of an IPv6 one.
+fn share_of(remote: &SocketAddr) -> [u8; 9] {
+    let (family, octets) = match remote {
+        SocketAddr::V4(a) => (4, a.ip().to_ipv6_mapped().octets()),
+        SocketAddr::V6(a) => (6, a.ip().octets()),
+    };
+    // The mapped IPv4 address is in the low half; an IPv6 /64 is the high half.
+    let (high, low) = octets.split_at(8);
+    let mut k = [family; 9];
+    for (d, s) in k.iter_mut().skip(1).zip(if family == 4 { low } else { high }) {
+        *d = *s;
+    }
+    k
 }
 
 /// The tag of a token made at second `at` for a flight from `remote` naming `odcid` (`None` only if the fields did not
@@ -240,12 +261,12 @@ impl Retries {
         dcid: ConnId,
         odcid: ConnId,
     ) -> Wait {
-        let ip = remote.ip();
+        let ip = share_of(&remote);
         let (mut own, mut free) = (0u16, None);
         for (k, cell) in self.wait.iter().enumerate() {
             match cell {
                 Some((p, _, _)) if p.remote == remote && p.odcid == odcid => return Wait::Already,
-                Some((p, _, n)) if p.remote.ip() == ip => own = *n,
+                Some((p, _, n)) if share_of(&p.remote) == ip => own = *n,
                 Some(_) => {}
                 None => free = free.or(Some(k)),
             }
@@ -257,7 +278,7 @@ impl Retries {
             let Some(k) = self.evictee(own) else {
                 return Wait::Refused;
             };
-            // The evicted entry is another IP's: `most >= own + 2` leaves `own` as it was.
+            // The evicted entry is another address's: `most >= own + 2` leaves `own` as it was.
             self.take_waiter(k);
             k
         };
@@ -281,10 +302,10 @@ impl Retries {
         if evicted { Wait::Evicted } else { Wait::Queued }
     }
 
-    /// Count one entry more (`up`) or less for every waiting entry of `ip`.
-    fn bump(&mut self, ip: core::net::IpAddr, up: bool) {
+    /// Count one entry more (`up`) or less for every waiting entry of address `ip` ([`share_of`]).
+    fn bump(&mut self, ip: [u8; 9], up: bool) {
         for (p, _, n) in self.wait.iter_mut().flatten() {
-            if p.remote.ip() == ip {
+            if share_of(&p.remote) == ip {
                 *n = if up { n.saturating_add(1) } else { n.saturating_sub(1) };
             }
         }
@@ -294,12 +315,12 @@ impl Retries {
     fn take_waiter(&mut self, k: usize) -> Option<Pending> {
         let (p, _, _) = self.wait.get_mut(k).and_then(Option::take)?;
         self.wlen -= 1;
-        self.bump(p.remote.ip(), false);
+        self.bump(share_of(&p.remote), false);
         Some(p)
     }
 
-    /// The place a newcomer whose IP holds `own` entries takes in a full queue: the newest entry of the IP that holds
-    /// the most, when that is at least `own + 2`.
+    /// The place a newcomer whose address holds `own` entries takes in a full queue: the newest entry of the address
+    /// that holds the most, when that is at least `own + 2`.
     fn evictee(&self, own: u16) -> Option<usize> {
         let entries = || {
             self.wait
@@ -311,9 +332,9 @@ impl Retries {
         if most < own.saturating_add(2) {
             return None;
         }
-        let ip = top.remote.ip();
+        let ip = share_of(&top.remote);
         entries()
-            .filter(|(_, p, _, _)| p.remote.ip() == ip)
+            .filter(|(_, p, _, _)| share_of(&p.remote) == ip)
             .max_by_key(|(_, _, seq, _)| *seq)
             .map(|(k, _, _, _)| k)
     }
@@ -476,5 +497,25 @@ mod tests {
         let mut none = Retries::new();
         assert!(!none.push(0, here, here, d, o));
         assert_eq!(none.waiting(), 0);
+    }
+
+    /// One holder of an IPv6 /64 fills the queue from as many of its addresses as there are places: they count as one
+    /// address, so a dialer from another network takes a place back from it.
+    #[test]
+    fn the_addresses_of_one_ipv6_slash_64_share_one_place_in_the_queue() {
+        let (d, o) = ids();
+        let here: SocketAddr = "[2001:db8:ffff::1]:1".parse().unwrap();
+        let mut r = keyed(5);
+        for i in 0..TOKEN_WAIT {
+            let from = SocketAddr::from((core::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, i as u16), 7));
+            assert_eq!(r.wait(0, here, from, d, o), Wait::Queued);
+        }
+        let other: SocketAddr = "[2001:db8:0:2::1]:7".parse().unwrap();
+        assert_eq!(
+            r.wait(0, here, other, d, o),
+            Wait::Evicted,
+            "the /64 that holds the queue gives a place back"
+        );
+        assert_eq!(r.token_waiting(), TOKEN_WAIT);
     }
 }

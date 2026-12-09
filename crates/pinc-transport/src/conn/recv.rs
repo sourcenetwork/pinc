@@ -33,6 +33,11 @@ use crate::stream::{StreamError, StreamSource};
 /// The largest extension body kept: a datagram of the biggest path size.
 const EXT_MAX: usize = 9300;
 
+/// The most retries a dialing side follows in one dial: the one its first flight gets at a full half-open cap, the one
+/// the responder's token queue serves it with, and two more for a token that lapsed or a path that changed. A retry
+/// past them is dropped and the flight goes on its own timer.
+pub const RETRIES_FOLLOWED: u8 = 4;
+
 /// What the datagram being processed is known to be.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Rx {
@@ -248,7 +253,7 @@ conn_impl! {
                     }
                     self.on_zero_rtt(env, ctx, pn_off, pkt.bytes)
                 }
-                LongType::Retry => self.on_retry(&header, header_len, pkt.bytes),
+                LongType::Retry => self.on_retry(ctx.path_id, &header, header_len, pkt.bytes),
             },
             Header::Short { dcid } => {
                 if !self.cids.is_local(&dcid) {
@@ -308,20 +313,24 @@ conn_impl! {
         core::mem::take(&mut self.life.hs_part)
     }
 
-    /// A retry token. A dialing side that has heard nothing from the peer yet keeps it when the ids are the ones its
-    /// first flight used (the newest token replaces an older one), sends its first flight again at once and puts the
-    /// token in front of it from then on. Anything else, the token a dialer echoes to a responder included, is not for
-    /// this connection.
-    fn on_retry(&mut self, header: &LongHeader, header_len: usize, bytes: &[u8]) -> Result<(), Drop> {
+    /// A retry token. A dialing side that has heard nothing from the peer yet keeps it, with the path it came on, when
+    /// the ids are the ones its first flight used (the newest token replaces an older one), sends its first flight
+    /// again at once and puts the token in front of it on that path from then on: the token opens only for the address
+    /// it was made for. It follows at most [`RETRIES_FOLLOWED`] retries in a dial; past them a retry is dropped and the
+    /// flight goes on its own timer, so retries forged with the flight's ids buy no more than that many resends.
+    /// Anything else, the token a dialer echoes to a responder included, is not for this connection.
+    fn on_retry(&mut self, path: PathId, header: &LongHeader, header_len: usize, bytes: &[u8]) -> Result<(), Drop> {
         let ours = self.client
             && self.phase == Phase::Handshaking
             && self.cids.first_remote().is_none()
             && header.dcid == self.cids.first_local()
-            && header.scid == self.odcid;
+            && header.scid == self.odcid
+            && self.retries_followed < RETRIES_FOLLOWED;
         let token = bytes.get(header_len..).and_then(|b| <[u8; RETRY_TOKEN_LEN]>::try_from(b).ok());
         match token {
             Some(t) if ours => {
-                self.retry_token = Some(t);
+                self.retry_token = Some((path, t));
+                self.retries_followed += 1;
                 self.hs.on_retry();
                 Ok(())
             }

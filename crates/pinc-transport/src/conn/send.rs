@@ -268,7 +268,7 @@ conn_impl! {
         let mut hs_len = 0;
         if self.hs.has_tx() {
             // Behind a retry token the flight's packet follows the token's; without the flight the token is not sent.
-            let echo = self.write_retry_echo(window);
+            let echo = self.write_retry_echo(window, ti);
             hs_len = window.get_mut(echo..).map_or(0, |w| self.write_handshake(w));
             if hs_len > 0 {
                 hs_len += echo;
@@ -361,10 +361,14 @@ conn_impl! {
         handshake_packet(window, dcid, scid, total, off, bytes).unwrap_or(0)
     }
 
-    /// A dialing side that holds a retry token puts it in front of each datagram of its flight, under the ids of the
-    /// flight, until the peer answers. Returns the bytes written.
-    fn write_retry_echo(&self, window: &mut [u8]) -> usize {
-        let Some(token) = self.retry_token.filter(|_| self.client && self.cids.first_remote().is_none()) else {
+    /// A dialing side that holds a retry token puts it in front of each datagram of its flight on the path the token
+    /// came on, under the ids of the flight, until the peer answers. Returns the bytes written.
+    fn write_retry_echo(&self, window: &mut [u8], ti: usize) -> usize {
+        let on = self.paths.get(ti).map(|p| p.id);
+        let Some((_, token)) = self
+            .retry_token
+            .filter(|(path, _)| self.client && self.cids.first_remote().is_none() && on == Some(*path))
+        else {
             return 0;
         };
         let (dcid, scid) = (self.long_dcid(), self.cids.first_local());

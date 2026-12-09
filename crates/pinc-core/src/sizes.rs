@@ -13,6 +13,9 @@
 //! | `PINC_PREKEY_PEERS` | [`PREKEY_PEERS`](crate::PREKEY_PEERS) | 256 | 1 |
 //! | `PINC_REJOIN_ADDRS` | the addresses whose last re-join challenge is remembered | 200 | 1 |
 //! | `PINC_MAX_DATAGRAM` | [`MAX_DATAGRAM`](crate::MAX_DATAGRAM) | 9216 | 1200 |
+//! | `PINC_RETRIES` | [`RETRIES`](crate::RETRIES) | 32 | 1 |
+//! | `PINC_TOKEN_WAIT` | [`TOKEN_WAIT`](crate::TOKEN_WAIT) | 256 | 1 |
+//! | `PINC_PROMISES` | [`PROMISES`](crate::PROMISES) | `PINC_RETRIES` | 1 |
 //!
 //! A variable that is not set leaves its default. One that is not a whole number, or is below the least the endpoint
 //! works with, stops the build. A size is one choice for the whole binary: every endpoint in it has the same tables.

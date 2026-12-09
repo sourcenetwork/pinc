@@ -4,14 +4,16 @@
 //! bytes) behind its Finish, before any acknowledgement can slow it. A thousand dialers answered within a tenth of a
 //! second send 44 MB into one socket, whose receive buffer (212,992 bytes on a stock Linux host) drops what does not
 //! fit, the Finishes of the sessions behind them included, and each lost Finish costs its dialer the 999 ms resend.
-//! So a responder answers a first flight only while the initial windows of the sessions it answered and has not heard
-//! out fit [`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows) together: an answer takes an
-//! initial window of the budget, the bytes that arrive on the session give it back, and what is left lapses two
-//! answer-to-Finish round trips after the Finish (a dialer with less to send), or two of the node's handshake round
-//! trips after the answer ([`FIRST_FLOOR`] before the node has one: one whose Finish never comes, as a flood of first
-//! flights, pins the budget no longer). An answer that does not fit waits, in order, for the room to grow: its first
-//! flight is kept in its session, so the dialer resends nothing. The budget is sized from the socket's receive buffer
-//! when the host gives it, and is never below one initial window.
+//! A host that turns the budget on ([`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows), off by
+//! default) has a responder answer a first flight only while the initial windows of the sessions it answered and has
+//! not heard out fit that budget together: an answer takes an initial window of the budget, the bytes that arrive on
+//! the session give it back, and what is left lapses two answer-to-Finish round trips after the Finish (a dialer with
+//! less to send), or two of the node's handshake round trips after the answer ([`FIRST_FLOOR`] before the node has
+//! one: one whose Finish never comes, as a flood of first flights, pins the budget no longer). An answer that does not
+//! fit waits, in order, for the room to grow: its first flight is kept in its session, so the dialer resends nothing.
+//! The budget is never below one initial window. Off by default because the answers that wait add their wait to the
+//! dialer's handshake, which most hosts, whose bursts fit their socket, would only pay for; a host whose dialers come
+//! by the hundred into a small receive buffer sets it ([`first_windows_for`]).
 //!
 //! An answer to a first flight from an address nothing validated (no retry token opened for it, no resumption) may
 //! reserve only half the budget together with the other unvalidated ones, and at least one window: a flood of spoofed
@@ -20,15 +22,18 @@
 //! waits behind an unvalidated one.
 //!
 //! Invariants: the reservations sum to at most the budget, and the unvalidated ones to at most its half (at least one
-//! window); a session alone is never held (with nothing reserved, the next answer always goes); a validated answer
-//! waits only while one more window does not fit the budget; a reservation lives at most `2 x FIRST_LIFE`; the waiting
-//! answers are two lists threaded through the table (`Meta::first_next`), so they hold at most one entry per slot and
-//! nothing is allocated; an entry whose slot was freed or reused is skipped.
+//! window); a session alone is never held (with nothing reserved, the next answer always goes, so a list is never left
+//! waiting on an empty budget); a validated answer waits only while one more window does not fit the budget; a
+//! reservation lives at most `2 x FIRST_LIFE`; the waiting answers are two lists threaded through the table
+//! (`Meta::first_next`), so they hold at most one entry per slot and nothing is allocated; a slot is in a list only
+//! while its session waits (a session that ends leaves its list), so each list holds only waiting answers of its kind.
 //!
 //! Cost: the budget is in bytes that have not arrived, so a burst's first windows arrive at most at the budget per
 //! round trip: on a LAN (176,000 bytes per 0.5 ms) nothing a socket drains is held; on a path of 100 ms the sessions of
 //! a burst past the fourth start 100 ms apart in groups of four, where without the budget they would all start at once
-//! and the receiving socket would drop the windows that did not fit.
+//! and the receiving socket would drop the windows that did not fit. A dialer cannot tell an answer that waited from a
+//! slow path: its handshake round trip includes the wait, and so do its node's handshake average and the round trip it
+//! remembers for that peer, which its next dial there starts from.
 
 use pinc_transport::conn::MIN_MTU;
 use pinc_transport::recovery::INITIAL_CWND;
@@ -36,14 +41,16 @@ use pinc_transport::recovery::INITIAL_CWND;
 use crate::endpoint::ep_impl;
 use crate::slot::{FIRST_ANSWER, FIRST_DONE, FIRST_NONE, FIRST_WAIT, FIRST_WINDOW, NIL};
 
-/// The budget of first windows when the host did not say how large its socket's receive buffer is
-/// ([`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows)): four initial windows, 176,000 bytes.
+/// The budget of first windows a host sets for a socket whose receive buffer it does not know
+/// ([`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows)): four initial windows, 176,000 bytes. Also
+/// the default size of the pace of token admissions past the half-open cap
+/// ([`EndpointConfig::pace_windows`](crate::EndpointConfig::pace_windows)).
 // vertexia: the reference model has no budget of first windows: its initial window is per session and nothing in its
 // scenarios admits hundreds of sessions on one socket at once. This is a deliberate departure from the reference
-// (pinc#427): it adds a rule for first flights answered together and changes none for a session alone, which is always
-// answered at once (with nothing reserved the next answer goes, and the budget is never below one window). The
-// dialer's initial window and the Finish resend (`FINISH_FIRST`, `FINISH_SHIFT`, `FINISH_CAP`) stay the reference's.
-// Upgrade path: none needed; a host sets 0 for the reference's rule.
+// (pinc#427), off by default: a host turns it on. It adds a rule for first flights answered together and changes none
+// for a session alone, which is always answered at once (with nothing reserved the next answer goes, and the budget is
+// never below one window). The dialer's initial window and the Finish resend (`FINISH_FIRST`, `FINISH_SHIFT`,
+// `FINISH_CAP`) stay the reference's. Upgrade path: none needed; the default is the reference's rule.
 pub const FIRST_WINDOWS: u64 = 4 * INITIAL_CWND;
 
 /// The budget of first windows for a socket whose receive buffer is `recv_buffer` bytes, as the system reports it:
@@ -197,27 +204,24 @@ ep_impl! {
         }
     }
 
-    /// Session `i` leaves the table: what it holds goes back, and an answer it waited for is no longer waited for.
+    /// Session `i` leaves the table: what it holds goes back, and an answer it waited for leaves its list.
     pub(crate) fn first_free(&mut self, i: usize, now: u64) {
+        self.first_unlink(i);
         self.first_set(i, 0, now);
         if let Some(s) = self.slots.get_mut(i) {
             s.m.first_state = FIRST_NONE;
         }
     }
 
-    /// Put session `i` at the end of the answers of its kind waiting for room. An entry it left when it was freed is
-    /// reused: the lists hold a slot once.
+    /// Put session `i` at the end of the answers of its kind waiting for room.
     fn first_queue(&mut self, i: usize, val: bool) {
         let Ok(idx) = u32::try_from(i) else { return };
         let Some(s) = self.slots.get_mut(i) else { return };
         s.m.first_state = FIRST_WAIT;
         s.m.first_val = val;
-        self.counters.first_held += 1;
-        if s.m.first_wait {
-            return;
-        }
         s.m.first_wait = true;
         s.m.first_next = NIL;
+        self.counters.first_held += 1;
         let l = usize::from(!val);
         let tail = self.first_tail.get(l).copied().unwrap_or(NIL);
         match self.slots.get_mut(tail as usize) {
@@ -233,18 +237,43 @@ ep_impl! {
         }
     }
 
-    /// Link session `i`, waiting already, at the end of the list of kind `val`.
-    fn first_requeue(&mut self, i: usize, val: bool) {
-        if let Some(s) = self.slots.get_mut(i) {
-            s.m.first_state = FIRST_NONE;
+    /// Take session `i` out of the list it waits in, if it waits: a slot is in a list only while its session waits, so
+    /// the slot's next session starts outside both. The walk is along one list, at most one entry per slot, and only
+    /// for a session that ends while it waits.
+    fn first_unlink(&mut self, i: usize) {
+        let Some(s) = self.slots.get_mut(i) else { return };
+        if !s.m.first_wait {
+            return;
         }
-        self.counters.first_held = self.counters.first_held.saturating_sub(1);
-        self.first_queue(i, val);
+        s.m.first_wait = false;
+        let next = core::mem::replace(&mut s.m.first_next, NIL);
+        let l = usize::from(!s.m.first_val);
+        let (mut prev, mut cur) = (NIL, self.first_head.get(l).copied().unwrap_or(NIL));
+        while cur != NIL && cur as usize != i {
+            prev = cur;
+            cur = self.slots.get(cur as usize).map_or(NIL, |s| s.m.first_next);
+        }
+        if cur == NIL {
+            return;
+        }
+        match self.slots.get_mut(prev as usize) {
+            Some(p) => p.m.first_next = next,
+            None => {
+                if let Some(h) = self.first_head.get_mut(l) {
+                    *h = next;
+                }
+            }
+        }
+        if next == NIL
+            && let Some(t) = self.first_tail.get_mut(l)
+        {
+            *t = prev;
+        }
     }
 
     /// Answer the waiting first flights while the budget has room: the validated ones first, then the others, oldest
     /// first in each list. Each takes its reservation as it is woken, so a later first flight cannot take the room
-    /// first.
+    /// first. With nothing reserved the head of a list always fits, so a list is never left waiting on an empty budget.
     fn first_wake(&mut self, now: u64) {
         let cap = self.first_cap();
         for l in 0..2 {
@@ -253,14 +282,12 @@ ep_impl! {
                 if !self.first_fits(cap, val) {
                     return;
                 }
-                let (next, state) = match self.slots.get_mut(h as usize) {
+                let next = match self.slots.get_mut(h as usize) {
                     Some(s) => {
-                        let next = core::mem::replace(&mut s.m.first_next, NIL);
                         s.m.first_wait = false;
-                        let live = s.m.in_use && s.m.first_state == FIRST_WAIT;
-                        (next, live.then_some(s.m.first_val))
+                        core::mem::replace(&mut s.m.first_next, NIL)
                     }
-                    None => (NIL, None),
+                    None => NIL,
                 };
                 if let Some(head) = self.first_head.get_mut(l) {
                     *head = next;
@@ -270,16 +297,82 @@ ep_impl! {
                 {
                     *tail = NIL;
                 }
-                // An entry its slot left when it was freed, reused since by an answer of the other kind, moves there.
-                if state == Some(!val) {
-                    self.first_requeue(h as usize, !val);
-                }
-                let ready = state == Some(val);
-                if ready {
-                    self.first_reserve(h as usize, val, now);
-                    self.mark_dirty(h as usize, now);
-                }
+                self.first_reserve(h as usize, val, now);
+                self.mark_dirty(h as usize, now);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test assertions")]
+mod tests {
+    use pinc_crypto::{Drbg, IdentityAlg, Keypair, Software};
+    use pinc_security::{KeyHandle, LocalIdentity};
+    use pinc_transport::conn::{Resources, Tables};
+    use pinc_transport::recovery::LossEstimate;
+    use pinc_transport::stream::pool::{BufferPool, RawChunk};
+    use pinc_transport::stream::{self, NoSource, Streams};
+
+    use super::*;
+    use crate::endpoint::{Endpoint, EndpointConfig};
+    use crate::slot::Slot;
+
+    type Ep<'s> = Endpoint<'s, 's, Software, NoSource, 1, 2, 16, 1, 3, 10, 1, 1, 1>;
+
+    /// A session freed while it waits leaves its entry in the list; the next first flight takes the same slot (the free
+    /// list is last in, first out). When that flight is validated and must wait too, it has to be answered as soon as
+    /// the budget frees, and the endpoint must keep answering first flights after.
+    #[test]
+    fn a_slot_freed_while_waiting_and_reused_by_a_validated_answer_is_answered_when_the_budget_frees() {
+        let kp = Keypair::from_seed(IdentityAlg::Ed25519, &[7u8; 32]).unwrap();
+        let id = LocalIdentity::from_keypair(&kp, KeyHandle(1)).unwrap();
+        let (mut a, mut b, mut c): ([RawChunk; 0], [RawChunk; 0], [RawChunk; 0]) = ([], [], []);
+        let pools = [
+            BufferPool::from_slab(&mut a),
+            BufferPool::from_slab(&mut b),
+            BufferPool::from_slab(&mut c),
+        ];
+        let mut s0 = Streams::<NoSource, 1, 2>::new(&stream::Config::new(false), &pools[0]);
+        let mut s1 = Streams::<NoSource, 1, 2>::new(&stream::Config::new(false), &pools[1]);
+        let mut s2 = Streams::<NoSource, 1, 2>::new(&stream::Config::new(false), &pools[2]);
+        let loss = LossEstimate::new();
+        let [p0, p1, p2] = pools;
+        let res = |pool, streams| Resources {
+            pool,
+            streams,
+            loss: (&loss).into(),
+            tables: Tables::new(),
+        };
+        let mut slots = [
+            Slot::<Software, NoSource, 1, 2, 16, 1>::new(res(p0, (&mut s0).into())),
+            Slot::<Software, NoSource, 1, 2, 16, 1>::new(res(p1, (&mut s1).into())),
+            Slot::<Software, NoSource, 1, 2, 16, 1>::new(res(p2, (&mut s2).into())),
+        ];
+        let mut cfg = EndpointConfig::new(5);
+        // One window: the budget and its unvalidated half are one window each.
+        cfg.first_windows = INITIAL_CWND;
+        let mut ep: Ep<'_> = Endpoint::new(0, Software, Drbg::new(&[3; 32]), id, cfg, &mut slots);
+        let (now, cap) = (1_000_000_000, ep.first_cap());
+        // A: answered, unvalidated; it holds the whole budget.
+        ep.slots[0].m.in_use = true;
+        ep.first_reserve(0, false, now);
+        // B: unvalidated, waits.
+        ep.slots[1].m.in_use = true;
+        assert!(!ep.first_free_for(cap, false));
+        ep.first_queue(1, false);
+        // B ends while it waits; its slot goes to C, a validated first flight, which must wait too.
+        ep.first_free(1, now);
+        ep.slots[1].m.in_use = false;
+        ep.slots[1].m.in_use = true;
+        assert!(!ep.first_free_for(cap, true));
+        ep.first_queue(1, true);
+        // A's reservation ends: the budget is empty, and C is the only answer waiting.
+        ep.first_set(0, 0, now);
+        assert_eq!(
+            (ep.slots[1].m.first_state, ep.first_used, ep.first_head),
+            (FIRST_ANSWER, INITIAL_CWND, [NIL; 2]),
+            "C was not answered though nothing is reserved"
+        );
     }
 }

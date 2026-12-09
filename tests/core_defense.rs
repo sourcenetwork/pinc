@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 
 use pinc_core::{
     Answer, Command, Endpoint, EndpointConfig, Event, FIRST_WINDOWS, HALF_OPEN_LIFE, LEDGER_ENTRIES, MAX_HALF_OPEN,
-    MAX_TOKEN_HALF_OPEN, Query, RETRIES, Role, Slot, TOKEN_WAIT, TraceEvent,
+    MAX_TOKEN_HALF_OPEN, PROMISE_LIFE, PROMISES, Query, RETRIES, Role, Slot, TOKEN_WAIT, TraceEvent,
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Aead, Drbg, IdentityAlg, Keypair, Software};
@@ -27,7 +27,7 @@ use pinc_security::{
     AeadSet, ConnId, CreditRecord, Env, KeyHandle, KeyResponse, LocalIdentity, SoftKeys, SoftPrekeys, VERSION,
 };
 use pinc_tests::*;
-use pinc_transport::conn::{Resources, Tables};
+use pinc_transport::conn::{RETRIES_FOLLOWED, Resources, Tables};
 use pinc_transport::packet::{LongHeader, LongType};
 use pinc_transport::recovery::LossEstimate;
 use pinc_transport::stream::pool::BufferPool;
@@ -1146,6 +1146,51 @@ fn a_dial_past_a_full_cap_gets_a_retry_and_connects_at_once_behind_its_token() {
     });
 }
 
+/// Retries forged with the ids of a dialer's first flight (they are in the clear) make it send the flight again at
+/// once, but only `RETRIES_FOLLOWED` times in a dial: past that it drops them and sends on its own timer.
+#[test]
+fn a_dialer_follows_a_bounded_number_of_retries() {
+    big_stack(|| {
+        let mut d = Duo::new();
+        let id = LocalIdentity::from_keypair(&d.host.kp, KeyHandle(1)).unwrap();
+        let (now, srv, here) = (d.net.now, d.addr, d.net.nodes[0].addr);
+        d.net.nodes[0]
+            .connect(now, id.node_id(), ALPN_A, srv, Role::Other)
+            .unwrap();
+        let ep = &mut d.net.nodes[0].ep;
+        let mut buf = vec![0u8; 65_536];
+        let t = ep.poll_transmit(now, &mut buf).expect("the first flight");
+        let (h, _) = LongHeader::parse(&buf[..t.len]).unwrap();
+        while ep.poll_transmit(now, &mut buf).is_some() {}
+        let mut followed = Vec::new();
+        for k in 0..2 * RETRIES_FOLLOWED {
+            let mut retry = vec![0u8; 128];
+            let mut w = Writer::new(&mut retry);
+            let header = LongHeader {
+                ty: LongType::Retry,
+                dcid: h.scid,
+                scid: h.dcid,
+                body_len: 20,
+            };
+            header.write(&mut w, 0).unwrap();
+            w.put_slice(&[k; 20]).unwrap();
+            let n = w.written().len();
+            retry.truncate(n);
+            ep.handle_datagram(now, here, srv, &mut retry);
+            let mut echoed = false;
+            while ep.poll_transmit(now, &mut buf).is_some() {
+                echoed |= buf[0] == RETRY_FIRST;
+            }
+            followed.push(echoed);
+        }
+        let want: Vec<bool> = (0..2 * RETRIES_FOLLOWED).map(|k| k < RETRIES_FOLLOWED).collect();
+        assert_eq!(
+            followed, want,
+            "each retry followed at once, the first {RETRIES_FOLLOWED} only"
+        );
+    });
+}
+
 #[test]
 fn a_token_opens_only_for_the_address_and_the_id_it_was_made_for() {
     big_stack(|| {
@@ -1620,6 +1665,54 @@ fn the_token_queue_is_bounded_and_one_address_holds_a_share_of_it() {
                 (TOKEN_WAIT, evicted, refused),
                 "one IP {one_ip}: {ns:?}"
             );
+        }
+    });
+}
+
+/// The promises can run out before the places do: served dialers that never come back hold every promise cell while
+/// the token bound still has room. The endpoint wakes when the first promise lapses and serves the next waiting dialer,
+/// instead of sleeping until some other timer (the forgeries' 30 s).
+#[test]
+fn a_queue_whose_promise_cells_are_all_held_wakes_when_the_first_lapses() {
+    big_stack(|| {
+        let now = 100 * SEC_NS;
+        let (mut ep, addr) = big_server(now);
+        for i in 0..MAX_HALF_OPEN as u64 {
+            feed(&mut ep, addr, now, i, craft(i + 1, 1, 1200));
+        }
+        let n = (PACE + PROMISES + 8) as u64;
+        let tokens = retries_for(&mut ep, addr, now, 5000..5000 + n, |i| {
+            ([10, 1, (i >> 8) as u8, i as u8], 9).into()
+        });
+        for (from, id, retry) in &tokens {
+            ep.handle_datagram(now, addr, *from, &mut behind(retry, *id));
+        }
+        // The served dialers stay away: their retries leave and nothing comes back behind them.
+        let (mut buf, mut t) = (vec![0u8; 65_536], now);
+        while ep.node_stats().token_served < PROMISES as u64 {
+            while ep.poll_transmit(t, &mut buf).is_some() {}
+            let next = ep.poll_timeout().expect("a timer while dialers wait");
+            assert!(next < t + SEC_NS, "the pace serves the next within a second");
+            t = next;
+            ep.handle_timeout(t);
+        }
+        while ep.poll_transmit(t, &mut buf).is_some() {}
+        let ns = ep.node_stats();
+        assert!(
+            ns.token_waiting > 0 && ns.token_half_open + PROMISES < MAX_TOKEN_HALF_OPEN,
+            "places are left and dialers wait: {ns:?}"
+        );
+        let limit = t + PROMISE_LIFE + SEC_NS / 10;
+        while ep.node_stats().token_served == PROMISES as u64 {
+            let wake = ep.poll_timeout().expect("a timer while dialers wait");
+            assert!(
+                wake <= limit,
+                "no wake for the first promise to lapse: next in {} ms",
+                (wake - t) / 1_000_000
+            );
+            t = t.max(wake);
+            ep.handle_timeout(t);
+            while ep.poll_transmit(t, &mut buf).is_some() {}
         }
     });
 }

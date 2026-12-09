@@ -59,7 +59,7 @@ pub enum TraceEvent {
         /// Unauthenticated sessions at the decision.
         half_open: u64,
         /// What exempts it from the cap: 0 nothing, 1 a ticket resume, 2 a retry token that opened, 3 a retry token
-        /// that opened while the token bound was full (no exemption).
+        /// that opened but did not exempt it (under the cap, or held back by the token bound, the pace or the queue).
         resume: u64,
         /// The room the host has left to accept sessions, at most `i32::MAX`.
         room: u64,

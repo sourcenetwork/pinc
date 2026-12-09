@@ -837,15 +837,15 @@ pub struct NodeStats {
     pub token_queued: u64,
     /// Waiting dialers sent a new retry as a place under the cap, or under the bound at the pace, freed, oldest first.
     pub token_served: u64,
-    /// Waiting entries a full queue gave up to a newcomer: the newest of the IP that held the most, two or more over the
-    /// newcomer's IP.
+    /// Waiting entries a full queue gave up to a newcomer: the newest of the address that held the most, two or more
+    /// over the newcomer's (an address is an IPv4 address, or an IPv6 /64).
     pub token_evicted: u64,
-    /// The bytes the sessions in their first window have in flight together. While two sessions or more hold some,
-    /// data leaves only within [`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows); a packet a
-    /// connection must send whatever its window (a probe, a PING, a control frame) is never held.
+    /// The bytes of the budget of first windows ([`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows))
+    /// reserved now: an initial window per first flight answered whose dialer's window has not all arrived or lapsed.
+    /// Always 0 while the budget is off.
     pub first_window_bytes: u64,
-    /// Times a session's data waited because its first window did not fit the room the other sessions left in that
-    /// budget (each wait ends when the room grows).
+    /// Times the answer to a first flight waited because one more initial window did not fit the budget, or an answer
+    /// it must not overtake waited (each wait ends when the room grows).
     pub first_window_held: u64,
 }
 

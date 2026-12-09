@@ -467,6 +467,7 @@ par witness_tlc first_windows_nobudget FirstWindows FirstWindows_nobudget Budget
 par witness_tlc first_windows_nowake FirstWindows FirstWindows_nowake NoStuck
 par witness_tlc first_windows_nosplit FirstWindows FirstWindows_nosplit ValAhead
 par witness_tlc first_windows_nosplit_half FirstWindows FirstWindows_nosplit_half Half
+par witness_tlc first_windows_stale FirstWindows FirstWindows_stale ListKind
 par run_tlc pn Pn Pn
 par run_tlc reasm Reasm Reasm
 par run_tlc early Early Early
@@ -555,6 +556,7 @@ par run_tlc halfopen_tw HalfOpen HalfOpen_tw
 par witness_tlc halfopen_twnoserve HalfOpen HalfOpen_twnoserve Served
 par witness_tlc halfopen_twnoevict HalfOpen HalfOpen_twnoevict ShareRight
 par witness_tlc halfopen_twreach HalfOpen HalfOpen_twreach NoTwServed
+par witness_tlc halfopen_twnocell HalfOpen HalfOpen_twnocell PromiseBound
 par witness_tlc halfopen_tokundercap HalfOpen HalfOpen_tokundercap TokenPastCap
 par run_tlc halfopen_pace HalfOpen HalfOpen_pace
 par witness_tlc halfopen_nopace HalfOpen HalfOpen_nopace PaceBound

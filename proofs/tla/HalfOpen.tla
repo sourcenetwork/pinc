@@ -147,24 +147,29 @@
 (* (pr, the promises), or while nobody waits, a place is not promised and  *)
 (* the pace has room; the pace is PACE token admissions past the cap per   *)
 (* interval (pu, reset by Tick: time is not modelled; PACE = 0 is no pace, *)
-(* the budget of first windows being off), and no interval takes more      *)
-(* (PaceBound). Any other waits in the token queue (retry.rs wait): tw,    *)
+(* the code's pace_windows at 0), and no interval takes more (PaceBound).  *)
+(* Any other waits in the token queue (retry.rs wait): tw,                 *)
 (* the address a and id of each, oldest first, at most TW, each once       *)
 (* (TwBound); a full queue takes a newcomer in place of the newest entry   *)
 (* of the address that holds the most, when it holds at least two more     *)
 (* than the newcomer's, and else refuses it (ShareRight). While a place is *)
 (* free and not promised (under the cap, or under the token bound with the *)
-(* pace not spent) and the ring has room, the oldest waiting dialer gets a *)
-(* new retry and a promise, before any other step (Served, an action       *)
-(* property); a promise lapses at any step (Lapse) and is taken by the     *)
-(* dialer's next flight whatever comes of it. HalfOpen_tw checks Inv and   *)
-(* Served with a queue of two and two addresses, HalfOpen_pace with a      *)
-(* token bound of two and a pace of one; BUG_TW_NOSERVE never serves the   *)
-(* queue (HalfOpen_twnoserve breaks Served), BUG_TW_NOEVICT never takes a  *)
-(* place back (HalfOpen_twnoevict breaks ShareRight), BUG_NOPACE ignores   *)
-(* the pace (HalfOpen_nopace breaks PaceBound); HalfOpen_twreach is a      *)
-(* witness that a dialer is served, HalfOpen_pacereach that a flight waits *)
-(* for the pace alone. The entries' age (TOKEN_LIFE_S) is not modelled.    *)
+(* pace not spent), a promise cell is free (at most PRMAX promises,        *)
+(* retry.rs PROMISES: PromiseBound) and the ring has room, the oldest      *)
+(* waiting dialer gets a new retry and a promise, before any other step    *)
+(* (Served, an action property); a promise lapses at any step (Lapse) and  *)
+(* is taken by the dialer's next flight whatever comes of it. HalfOpen_tw  *)
+(* checks Inv and Served with a queue of two, two addresses and one       *)
+(* promise cell, HalfOpen_pace with a token bound of two and a pace of     *)
+(* one; BUG_TW_NOSERVE never serves the queue (HalfOpen_twnoserve breaks   *)
+(* Served), BUG_TW_NOEVICT never takes a place back (HalfOpen_twnoevict     *)
+(* breaks ShareRight), BUG_NOPACE ignores the pace (HalfOpen_nopace breaks *)
+(* PaceBound), BUG_NOCELL serves with every promise cell taken             *)
+(* (HalfOpen_twnocell breaks PromiseBound); HalfOpen_twreach is a witness *)
+(* that a dialer is served, HalfOpen_pacereach that a flight waits for the *)
+(* pace alone. The entries' age (TOKEN_LIFE_S) is not modelled, nor the    *)
+(* clock: that the endpoint wakes when a promise lapses with every cell    *)
+(* taken is tests/core_defense.rs's.                                       *)
 (* Lean counterpart: proofs/lean/Pinc/CoreHalfOpen*.lean,                  *)
 (* proofs/lean/Pinc/CoreBacklog*.lean for the room, and                    *)
 (* proofs/lean/Pinc/CoreRetry*.lean for the ring and the token.            *)
@@ -173,7 +178,7 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS K, MAX, LIFE, HOLD, FULL, SHORT, HELLO, TMAX, LENS, IDS, MAXH, BUG_LE, BUG_GE, SUPERSEDE,
           QCAP, BUG_ROOM, BUG_EST, BUG_GONE, BUG_SUB, BUG_HALF, BUG_HOLD, BUG_REJ, BUG_LATE,
           RQ, TOKS, BUG_TOKEN_COUNTED, BUG_ANY_TOKEN, BUG_RING, BUG_RETRYROOM, TOKMAX, TDIV, BUG_NO_TOKCAP,
-          ADDRS, TW, PACE, BUG_TW_NOSERVE, BUG_TW_NOEVICT, BUG_NOPACE, BUG_TOKEN_UNDERCAP
+          ADDRS, TW, PACE, BUG_TW_NOSERVE, BUG_TW_NOEVICT, BUG_NOPACE, BUG_TOKEN_UNDERCAP, PRMAX, BUG_NOCELL
 VARIABLES e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok, roomref,
           halfok, resok, rejok, genok, rs, ring, tokened, tokatcap, tw, pu, pr, twok, capok, paceheld
 \* the history flags of the half rule, of the rejected first packets and of the tokens, the slots whose session a
@@ -451,11 +456,13 @@ Step == \/ Arrive
            /\ UNCHANGED tq
         \/ Tick \/ Lapse
 \* rx.rs token_serve, at every poll and timer call: while a dialer waits, a place is free and not promised (under the cap,
-\* or under the token bound with the pace not spent) and the ring has room, the oldest waiting dialer gets a new retry
-\* and a promise of its place; one under the bound takes from the pace. Before any other step (Served).
+\* or under the token bound with the pace not spent), a promise cell is free and the ring has room, the oldest waiting
+\* dialer gets a new retry and a promise of its place; one under the bound takes from the pace. Before any other step
+\* (Served).
 TwDue == /\ tw # <<>> /\ ring < RQ
          /\ Cardinality(pr) < CapFree + BoundFree
          /\ Cardinality(pr) < CapFree \/ PaceRoom
+         /\ BUG_NOCELL \/ Cardinality(pr) < PRMAX
 Serve == /\ tw' = Tail(tw) /\ ring' = ring + 1 /\ pr' = pr \cup {Head(tw)}
          /\ pu' = IF Cardinality(pr) >= CapFree THEN PaceUse(1) ELSE pu
          /\ UNCHANGED <<e, ids, stalled, refused, left, timed, resumed, atcap, kept, ow, pend, q, gone, busy, heldok,
@@ -508,6 +515,8 @@ TwBound == /\ Len(tw) <= TW
 ShareRight == twok
 \* no more than PACE token admissions past the cap in a pace interval
 PaceBound == PACE = 0 \/ pu <= PACE
+\* at most PRMAX promises are held (retry.rs PROMISES)
+PromiseBound == Cardinality(pr) <= PRMAX
 \* a token exempts a flight only past the cap: under it the flight takes the cap's place as any other
 TokenPastCap == capok
 \* a place free, a dialer waiting, the pace not spent (or a place under the cap) and room in the ring: the oldest waiting
@@ -516,7 +525,7 @@ Served == [][TwDue => tw' = Tail(tw) /\ ring' = ring + 1]_vars
 Inv == Capped /\ Exact /\ Shape /\ DeadlineBound /\ PollBound /\ RefusedRight /\ LeftRight /\ TimerRight /\ ResumeRight
        /\ HolderKept /\ HeldBound /\ HeldRight /\ Placed /\ OwedExact /\ NoBusy /\ HalfRight /\ HalfRoom /\ ResumeOpen
        /\ RejectedRight /\ GenuineServed /\ TokenRight /\ RingBound /\ UnauthTotal /\ TwBound /\ ShareRight
-       /\ PaceBound /\ TokenPastCap
+       /\ PaceBound /\ TokenPastCap /\ PromiseBound
 
 \* reachability witnesses: a resumption is admitted while the count is at the cap; an id gets MAXH holders; a first
 \* flight is refused for want of room

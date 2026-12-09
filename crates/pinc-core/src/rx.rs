@@ -20,11 +20,12 @@
 //! address and id is exempt from the 256 as a resumption is, because the token proves the address hears this node, but
 //! it counts against a bound of its own: fewer than [`MAX_TOKEN_HALF_OPEN`] such sessions and fewer than a quarter of
 //! the room the host left (rounded down). The sessions of both counts then hold at most 384 slots and about three
-//! quarters of the room, and the last quarter stays for peers that resume. A flight behind a token past that bound goes
-//! to the cap as any other and, refused there, gets no new retry: no retry is offered while the bound is full, so a
-//! token never loops. The bound is the endpoint's, not an address's: a host with many addresses would get past a cap
-//! per address, which would also hold state per address; the one bound keeps what all addresses together hold to it,
-//! for their 30 s, and leaves the 256 and the resumers' place as they were.
+//! quarters of the room, and the last quarter stays for peers that resume. A flight behind a token that the bound or
+//! the pace of token admissions holds back waits in the token queue and is served with a new retry as they allow (see
+//! `retry`); a queue its address may take no place in refuses it with no new retry, so a token never loops. The bound
+//! is the endpoint's, not an address's: a host with many addresses would get past a cap per address, which would also
+//! hold state per address; the one bound keeps what all addresses together hold to it, for their 30 s, and leaves the
+//! 256 and the resumers' place as they were.
 //! The token leads the flight's datagram as a retry packet, which every reading of the flight skips. Every server
 //! session a first flight makes is owed to the host until the host reads its `Incoming` (`session_taken`) or it ends,
 //! and while the owed sessions fill the room the host has left to accept them (`set_backlog_room`) no first flight
@@ -61,6 +62,10 @@ const MAX_CANDIDATES: usize = 4;
 pub const MAX_HALF_OPEN: usize = 256;
 /// The most unauthenticated sessions admitted behind a retry token, beside the [`MAX_HALF_OPEN`]: half as many, so the
 /// two together hold at most 384 slots.
+// vertexia: the reference model holds at most `MAX_UNAUTH = 256` unauthenticated sessions and lists 256 as its
+// capacity. This is a deliberate departure (pinc#157): up to 128 more, behind retry tokens that show the address hears
+// this node, each living `HALF_OPEN_LIFE` and counting against a quarter of the host's accept room. The 256 for flights
+// without a token are the reference's. Upgrade path: none needed; it is the responder's count alone.
 pub const MAX_TOKEN_HALF_OPEN: usize = MAX_HALF_OPEN / 2;
 /// The least token admissions a pace interval lets in past the cap (`token_pace`): two initial windows, as the budget
 /// of first windows of a host with Linux's stock socket buffer holds.
@@ -584,39 +589,40 @@ ep_impl! {
     }
 
     /// When a waiting dialer may next be served, if one waits for the clock: for a promise to lapse while the promises
-    /// fill the free places, or for the next pace interval while the places under the cap are promised and this
-    /// interval's pace is spent. A dialer that waits for a place waits for no clock: the session that ends or finishes
-    /// its handshake frees it, and the next poll serves it.
+    /// fill the free places or every promise cell is taken, or for the next pace interval while the places under the
+    /// cap are promised and this interval's pace is spent. A dialer that waits for a place waits for no clock: the
+    /// session that ends or finishes its handshake frees it, and the next poll serves it.
     pub(crate) fn token_pace_next(&self) -> Option<u64> {
         let (cap, bound) = self.token_places();
         if self.retries.token_waiting() == 0 || cap + bound == 0 {
             return None;
         }
         let promised = self.retries.promised();
-        if promised >= cap + bound {
+        if promised >= cap + bound || promised >= crate::retry::PROMISES {
             return self.retries.promise_next();
         }
         (promised >= cap && self.token_pace_used >= self.token_pace())
             .then(|| self.token_pace_at.saturating_add(self.token_interval()))
     }
 
-    /// Whether a waiting dialer can be served at the next poll: a place is free, under the cap or else under the bound
-    /// with the pace not spent.
+    /// Whether a waiting dialer can be served at the next poll: a place is free and a promise cell too, under the cap
+    /// or else under the bound with the pace not spent.
     pub(crate) fn token_ready(&self) -> bool {
         let (cap, bound) = self.token_places();
         let promised = self.retries.promised();
         self.retries.token_waiting() > 0
             && promised < cap + bound
+            && promised < crate::retry::PROMISES
             && (promised < cap || self.token_pace_used < self.token_pace())
     }
 
     /// Serve the waiting dialers, oldest first, as the free places let in: each gets a new retry and a promise of its
     /// place. A place under the cap is given at once; a place under the token bound only while the pace has room.
     pub(crate) fn token_serve(&mut self, now: u64) {
-        self.retries.expire_promises(now);
         if self.retries.token_waiting() == 0 {
             return;
         }
+        self.retries.expire_promises(now);
         self.token_pace_roll(now);
         while self.retries.token_waiting() > 0 {
             let (cap, bound) = self.token_places();
