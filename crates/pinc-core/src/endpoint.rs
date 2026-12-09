@@ -104,10 +104,15 @@ pub struct EndpointConfig {
     pub probe_window: u64,
     /// The most bytes of initial windows a responder lets its dialers send at once (`first.rs`): it answers a first
     /// flight only while the initial windows of the sessions it answered and has not heard out fit, and an answer that
-    /// does not fit waits for the room. [`FIRST_WINDOWS`](crate::FIRST_WINDOWS) by default; a host that knows its
-    /// socket's receive buffer sets it from that. A value below one initial window counts as one, so a session alone
-    /// is never held; 0 turns the budget off.
+    /// does not fit waits for the room. 0, the default: off, every first flight is answered at once. A host whose
+    /// dialers upload in bursts into one socket sets it, [`first_windows_for`](crate::first_windows_for) its receive
+    /// buffer for example. A value below one initial window counts as one, so a session alone is never held.
     pub first_windows: u64,
+    /// The bytes of initial windows whose sessions a pace interval admits behind retry tokens past the half-open cap
+    /// (`rx.rs` `token_pace`): one session per initial window, at least two. [`FIRST_WINDOWS`](crate::FIRST_WINDOWS)
+    /// by default; a host that knows its socket's receive buffer sets it from that
+    /// ([`first_windows_for`](crate::first_windows_for)). 0 turns the pace off: the token bound alone holds them.
+    pub pace_windows: u64,
 }
 
 /// The path id of entry `index` of the path table, whose entry holds `generation`.
@@ -128,7 +133,8 @@ impl EndpointConfig {
             tickets_per_session: 1,
             ticket_lifetime_s: pinc_security::tickets::DEFAULT_TICKET_LIFETIME_S,
             probe_window: 0,
-            first_windows: crate::FIRST_WINDOWS,
+            first_windows: 0,
+            pace_windows: crate::FIRST_WINDOWS,
         }
     }
 }

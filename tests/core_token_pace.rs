@@ -1,6 +1,6 @@
 //! A burst of dialers past the half-open cap over a WAN-like path: every dialer the cap refuses gets a retry token and
 //! comes back behind it, and the sessions behind tokens past the cap are admitted at a pace (`rx.rs` `token_pace`: as
-//! many per round trip of the node as the budget of first windows holds initial windows) instead of all at once. One
+//! many per round trip of the node as `pace_windows` holds initial windows) instead of all at once. One
 //! the pace or the token bound holds back waits in the token queue and is served as they allow, so no dialer waits for
 //! its own resend timer. Each dialer is a node of its own, as in the `many` bench; the responder's host keeps an accept
 //! room of [`ROOM`] places (the cap is half of it, the token bound a quarter) and reads every `Incoming` at once. The
@@ -14,13 +14,16 @@ use pinc_transport::recovery::INITIAL_CWND;
 
 /// Slots per node: the responder holds every dialer's session.
 const K: usize = 40;
-/// Dialers in the burst.
-const N: usize = 36;
-/// The responder's accept room: a half-open cap of 16 and a token bound of 8.
-const ROOM: usize = 32;
+/// Dialers in the burst: as many as the responder's table of connection ids (`CD`) holds the sessions of, once all are
+/// open.
+const N: usize = 32;
+/// The responder's accept room: a half-open cap of 8 and a token bound of 4. Without the budget of first windows the
+/// sessions under the cap finish their handshake within a round trip, so a cap this small is what keeps it full when
+/// the dialers come back behind their tokens.
+const ROOM: usize = 16;
 /// Bytes each dialer uploads, as the bench's `many 500 65536`.
 const EACH: usize = 65_536;
-/// Linux's stock socket receive buffer: a budget of first windows of two initial windows, so a pace of two.
+/// Linux's stock socket receive buffer: a pace of two initial windows.
 const RMEM: u64 = 212_992;
 const PACE: usize = (first_windows_for(RMEM) / INITIAL_CWND) as usize;
 /// The shaper in front of the responder, and the datagrams its queue holds.
@@ -52,7 +55,7 @@ fn burst() -> Burst {
         addr,
         net.now,
         (IdentityAlg::Ed25519, 1500, false, None, 0),
-        |c: &mut EndpointConfig| c.first_windows = first_windows_for(RMEM),
+        |c: &mut EndpointConfig| c.pace_windows = first_windows_for(RMEM),
     ));
     let b = 0;
     net.nodes[b].ep.set_backlog_room(ROOM);

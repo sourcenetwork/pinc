@@ -545,16 +545,16 @@ ep_impl! {
         self.retries.promises(now) < cap + bound
     }
 
-    /// The token admissions a pace interval lets in: as many as the budget of first windows holds initial windows, so
-    /// the sessions a burst brings in behind tokens send no more in a round trip than the responder's socket takes at
-    /// once; at least [`TOKEN_PACE_MIN`], at most [`MAX_TOKEN_HALF_OPEN`]. With the budget off there is no pace either:
-    /// the bound alone holds the token sessions.
+    /// The token admissions a pace interval lets in: as many as [`pace_windows`](crate::EndpointConfig::pace_windows)
+    /// holds initial windows, so the sessions a burst brings in behind tokens send no more in a round trip than the
+    /// responder's socket takes at once; at least [`TOKEN_PACE_MIN`], at most [`MAX_TOKEN_HALF_OPEN`]. With the pace
+    /// off the bound alone holds the token sessions.
     pub(crate) fn token_pace(&self) -> usize {
-        let cap = self.first_cap();
-        if cap == 0 {
+        let bytes = self.cfg.pace_windows;
+        if bytes == 0 {
             return MAX_TOKEN_HALF_OPEN;
         }
-        let windows = usize::try_from(cap / pinc_transport::recovery::INITIAL_CWND).unwrap_or(usize::MAX);
+        let windows = usize::try_from(bytes / pinc_transport::recovery::INITIAL_CWND).unwrap_or(usize::MAX);
         windows.clamp(TOKEN_PACE_MIN, MAX_TOKEN_HALF_OPEN)
     }
 
