@@ -115,6 +115,7 @@ pub use path::{PathError, RJ_THIN_GAP};
 pub use path_trace::{PathsView, SlotView};
 #[cfg(feature = "trace")]
 pub use reasm::trace::{FragmentView, ReasmProbe, ReasmView};
+pub use recv::RETRIES_FOLLOWED;
 pub use send::Transmit;
 #[cfg(feature = "trace")]
 pub use send::trace::{DgramRecord, PackKind, PackMode, PackProbe, PackRecord};
@@ -213,6 +214,11 @@ pub struct Connection<
     next_pn: u64,
     started: u64,
     odcid: ConnId,
+    /// The token a responder at its half-open cap sent this dialing side, and the path it came on: it leads every
+    /// datagram of the first flight on that path until the peer answers.
+    retry_token: Option<(PathId, [u8; crate::packet::RETRY_TOKEN_LEN])>,
+    /// The retries this dialing side followed ([`RETRIES_FOLLOWED`]).
+    retries_followed: u8,
     /// Where the handshake message a dialing side's machine took last came from: the path, the source id and the
     /// arrival time of the datagram that completed it. Acted on only once the session is established.
     reply_from: Option<(PathId, ConnId, u64)>,
@@ -331,6 +337,8 @@ where
             next_pn: 0,
             started: now,
             odcid,
+            retry_token: None,
+            retries_followed: 0,
             reply_from: None,
             resumed: false,
             confirmed: false,

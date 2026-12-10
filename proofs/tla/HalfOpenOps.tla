@@ -10,19 +10,21 @@
 (* recorded calls of the real endpoint.                                    *)
 (*                                                                         *)
 (* The state e: slots (a function from the slot numbers, each Free or a    *)
-(* session [created, unauth, counted, life, dl]: when it was made, whether *)
-(* its peer is still unauthenticated, whether it counts against the cap,   *)
-(* how long it lives while unauthenticated (the base life, or the hold     *)
-(* once it answered as a responder: rx.rs HALF_OPEN_LIFE, HALF_OPEN_HOLD,  *)
-(* slot.rs half_open_life), and the deadline it holds in the heap, NoDl    *)
-(* for none) and count, the endpoint's counter of counted sessions. A     *)
+(* session [created, unauth, counted, tok, life, dl]: when it was made,    *)
+(* whether its peer is still unauthenticated, whether it counts against    *)
+(* the cap, whether it counts against the token bound instead (admitted    *)
+(* behind a retry token, rx.rs MAX_TOKEN_HALF_OPEN), how long it lives     *)
+(* while unauthenticated (the base life, or the hold once it answered as a *)
+(* responder: rx.rs HALF_OPEN_LIFE, HALF_OPEN_HOLD, slot.rs                *)
+(* half_open_life), and the deadline it holds in the heap, NoDl for none)  *)
+(* and count, the endpoint's counter of counted sessions. A                *)
 (* message type is its first byte: 1 a full Initial, 2 a short Initial, 6  *)
 (* a resumption Hello.                                                     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 NoDl == -1
-Free == [use |-> FALSE, created |-> 0, unauth |-> FALSE, counted |-> FALSE, life |-> 0, dl |-> NoDl]
+Free == [use |-> FALSE, created |-> 0, unauth |-> FALSE, counted |-> FALSE, tok |-> FALSE, life |-> 0, dl |-> NoDl]
 Table0(k) == [j \in 0..(k - 1) |-> Free]
 Min2(a, b) == IF a <= b THEN a ELSE b
 MinOf(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -35,8 +37,9 @@ Floor(kind, full, short, hello) == CASE kind = 1 -> full [] kind = 2 -> short []
 \* this node does not hold, a Hello whose ticket does not open or whose message does not parse): the endpoint answers
 \* it without a session, and it takes no half-open slot
 Forged(kind) == kind \in {2, 6}
-\* admitted: the datagram meets the floor, and fewer than max sessions are counted unless the Hello's ticket opens
-\* (resume: the Hello is whole in its first packet, names a registered protocol and an unused ticket that opens)
+\* admitted: the datagram meets the floor, and fewer than max sessions are counted unless the flight is exempt
+\* (resume: the Hello is whole in its first packet, names a registered protocol and an unused ticket that opens; or a
+\* retry token that opens for the flight's address and id comes in front of it, retry.rs)
 Admit(count, kind, len, resume, max, full, short, hello) ==
     len >= Floor(kind, full, short, hello) /\ (resume \/ count < max)
 \* half of r, rounded up (without the sum r + 1, which a room of 2^31 - 1 would overflow)
@@ -45,21 +48,25 @@ Half(r) == (r \div 2) + (r % 2)
 \* own, goes to the admission above only while the id has fewer than maxh holders (MAX_CANDIDATES); else it is dropped
 \* and counted (holders_refused). Nothing an arrival does frees a session: the flight gets a session beside the holders.
 Room(held, maxh) == held < maxh
+\* a first flight the cap refused although it met its floor and its id had room for it: the retry ring takes a retry
+\* while it has room (rq entries); nothing else is kept. A flight the holder limit refused gets none (offer drops it).
+Offer(ring, rq) == IF ring < rq THEN ring + 1 ELSE ring
 
-\* accept: the slot becomes an unauthenticated session made now, counted unless it resumes, living the base life
-Make(e, j, now, resume, life) ==
+\* accept: the slot becomes an unauthenticated session made now, counted unless it is exempt (a ticket or a token),
+\* under the token bound when tok (admitted behind a token), living the base life
+Make(e, j, now, resume, tok, life) ==
     [slots |-> [e.slots EXCEPT ![j] = [use |-> TRUE, created |-> now, unauth |-> TRUE,
-                                       counted |-> ~resume, life |-> life, dl |-> NoDl]],
+                                       counted |-> ~resume, tok |-> tok, life |-> life, dl |-> NoDl]],
      count |-> IF resume THEN e.count ELSE e.count + 1]
 \* a dial of this node (commands.rs connect): a session that is neither unauthenticated nor counted
 Dial(e, j, now, life) ==
-    [e EXCEPT !.slots[j] = [use |-> TRUE, created |-> now, unauth |-> FALSE, counted |-> FALSE, life |-> life,
-                            dl |-> NoDl]]
+    [e EXCEPT !.slots[j] = [use |-> TRUE, created |-> now, unauth |-> FALSE, counted |-> FALSE, tok |-> FALSE,
+                            life |-> life, dl |-> NoDl]]
 \* the session answered as a responder (its flight went out): it lives the hold from now on (slot.rs half_open_life)
 Answer(e, j, hold) == [e EXCEPT !.slots[j].life = hold]
-\* on_established: the peer is authenticated; a counted session leaves the count
+\* on_established: the peer is authenticated; a counted session leaves the count, one behind a token its bound
 Establish(e, j) ==
-    [slots |-> [e.slots EXCEPT ![j].unauth = FALSE, ![j].counted = FALSE],
+    [slots |-> [e.slots EXCEPT ![j].unauth = FALSE, ![j].counted = FALSE, ![j].tok = FALSE],
      count |-> IF e.slots[j].counted THEN e.count - 1 ELSE e.count]
 \* free_slot: the slot is free again; a counted session leaves the count (saturating in the code, never below 0 here)
 Release(e, j) ==
@@ -77,6 +84,8 @@ Settle(e, j, d) ==
 Dls(sl) == {sl[j].dl : j \in {x \in DOMAIN sl : sl[x].dl # NoDl}}
 Poll(sl, stalled) == IF stalled \/ Dls(sl) = {} THEN NoDl ELSE MinOf(Dls(sl))
 CountOf(sl) == Cardinality({j \in DOMAIN sl : sl[j].counted})
+\* the sessions behind a token, the endpoint's token_half_open
+TCountOf(sl) == Cardinality({j \in DOMAIN sl : sl[j].tok})
 
 \* handle_timeout: pop the earliest due deadline (the lower slot on a tie), at most k times, stopping when the event
 \* queue stalls (after cut pops); run_timer frees an expired session (expiry at now >= End + shift; shift -1: one tick

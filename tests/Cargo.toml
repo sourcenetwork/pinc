@@ -533,6 +533,10 @@ name = "core_backlog"
 path = "core_backlog.rs"
 
 [[test]]
+name = "core_first_windows"
+path = "core_first_windows.rs"
+
+[[test]]
 name = "core_datagram"
 path = "core_datagram.rs"
 
@@ -1873,3 +1877,7 @@ path = "portmap_noalloc.rs"
 [[test]]
 name = "keystore_noalloc"
 path = "keystore_noalloc.rs"
+
+[[test]]
+name = "core_token_pace"
+path = "core_token_pace.rs"

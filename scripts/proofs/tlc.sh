@@ -461,6 +461,13 @@ par run_tlc cc Cc Cc
 par run_tlc cc_pacer Cc Cc_pacer
 par run_tlc cc_pacer_limited Cc Cc_pacer_limited
 par witness_tlc cc_pacer_strict Cc Cc_pacer_strict PacerRateStrict
+par run_tlc first_windows FirstWindows FirstWindows
+par run_tlc first_windows_one FirstWindows FirstWindows_one
+par witness_tlc first_windows_nobudget FirstWindows FirstWindows_nobudget Budget
+par witness_tlc first_windows_nowake FirstWindows FirstWindows_nowake NoStuck
+par witness_tlc first_windows_nosplit FirstWindows FirstWindows_nosplit ValAhead
+par witness_tlc first_windows_nosplit_half FirstWindows FirstWindows_nosplit_half Half
+par witness_tlc first_windows_stale FirstWindows FirstWindows_stale ListKind
 par run_tlc pn Pn Pn
 par run_tlc reasm Reasm Reasm
 par run_tlc early Early Early
@@ -536,6 +543,24 @@ par run_tlc heap Heap Heap
 par witness_tlc heap_hi Heap Heap_hi Order
 par witness_tlc heap_full Heap Heap_full NotFull
 par witness_tlc halfopen_reach HalfOpen HalfOpen_reach NoResumeAtCap
+par run_tlc halfopen_retry HalfOpen HalfOpen_retry
+par witness_tlc halfopen_tokencount HalfOpen HalfOpen_tokencount Capped
+par witness_tlc halfopen_anytoken HalfOpen HalfOpen_anytoken TokenRight
+par witness_tlc halfopen_ring HalfOpen HalfOpen_ring RingBound
+par witness_tlc halfopen_tokreach HalfOpen HalfOpen_tokreach NoTokenAtCap
+par run_tlc halfopen_retryroom HalfOpen HalfOpen_retryroom
+par witness_tlc halfopen_retrynoroom HalfOpen HalfOpen_retrynoroom HeldRight
+par run_tlc halfopen_tokroom HalfOpen HalfOpen_tokroom
+par witness_tlc halfopen_notokcap HalfOpen HalfOpen_notokcap UnauthTotal
+par run_tlc halfopen_tw HalfOpen HalfOpen_tw
+par witness_tlc halfopen_twnoserve HalfOpen HalfOpen_twnoserve Served
+par witness_tlc halfopen_twnoevict HalfOpen HalfOpen_twnoevict ShareRight
+par witness_tlc halfopen_twreach HalfOpen HalfOpen_twreach NoTwServed
+par witness_tlc halfopen_twnocell HalfOpen HalfOpen_twnocell PromiseBound
+par witness_tlc halfopen_tokundercap HalfOpen HalfOpen_tokundercap TokenPastCap
+par run_tlc halfopen_pace HalfOpen HalfOpen_pace
+par witness_tlc halfopen_nopace HalfOpen HalfOpen_nopace PaceBound
+par witness_tlc halfopen_pacereach HalfOpen HalfOpen_pacereach NoPaceHeld
 par run_tlc hdr_body HdrBody HdrBody
 par witness_tlc hdr_body_room HdrBody HdrBody_room RoomAny
 par witness_tlc hdr_body_trim HdrBody HdrBody_trim PastRefused

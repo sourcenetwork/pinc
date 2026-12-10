@@ -151,6 +151,8 @@ pub struct TNode<const K: usize = CK> {
     pub close_incoming: bool,
     /// Bytes written on a new stream of every dialed session as soon as it is reported connected.
     pub write_on_connect: Option<Vec<u8>>,
+    /// What `write_on_connect` wrote: when, on which session, and how many bytes the stream took.
+    pub wrote: Vec<(u64, SessionId, usize)>,
     pub read: HashMap<(SessionId, u64), Vec<u8>>,
     pub fin: Vec<(SessionId, u64)>,
     pub checks: Vec<(u64, NodeId)>,
@@ -212,6 +214,17 @@ impl<const K: usize> TNode<K> {
         owned: Option<usize>,
         probe_window: u64,
     ) -> Self {
+        Self::build_cfg(tag, addr, now, (alg, mtu, flight_split, owned, probe_window), |_| {})
+    }
+
+    /// As [`build`](Self::build), with `tweak` applied to the endpoint's configuration last.
+    pub fn build_cfg(
+        tag: u8,
+        addr: SocketAddr,
+        now: u64,
+        (alg, mtu, flight_split, owned, probe_window): (IdentityAlg, u16, bool, Option<usize>, u64),
+        tweak: impl FnOnce(&mut EndpointConfig),
+    ) -> Self {
         let kp = Keypair::from_seed(alg, &vec![tag; alg.seed_len()]).unwrap();
         let identity = LocalIdentity::from_keypair(&kp, KeyHandle(1)).unwrap();
         let prov = Caps(Software, true);
@@ -222,6 +235,7 @@ impl<const K: usize> TNode<K> {
         cfg.conn.flight_split = flight_split;
         cfg.conn.interface_mtu = mtu;
         cfg.probe_window = probe_window;
+        tweak(&mut cfg);
         let ep_drbg = Drbg::new(&[tag ^ 0xa5; 32]);
         let mut ep = match owned {
             Some(spill) => Endpoint::new_owned(now, prov, ep_drbg, identity, cfg, CHUNKS_PER_CONN, spill),
@@ -252,6 +266,7 @@ impl<const K: usize> TNode<K> {
             auto_read: true,
             close_incoming: false,
             write_on_connect: None,
+            wrote: Vec::new(),
             read: HashMap::new(),
             fin: Vec::new(),
             checks: Vec::new(),
@@ -361,15 +376,18 @@ impl<const K: usize> TNode<K> {
                 if let Ok(Value::Stream(stream)) = self
                     .cmd(now, Command::OpenStream { session, bidi: true })
                     .map(|r| r.value)
+                    && let Ok(Value::Written(n)) = self
+                        .cmd(
+                            now,
+                            Command::Write {
+                                session,
+                                stream,
+                                data: &data,
+                            },
+                        )
+                        .map(|r| r.value)
                 {
-                    let _ = self.cmd(
-                        now,
-                        Command::Write {
-                            session,
-                            stream,
-                            data: &data,
-                        },
-                    );
+                    self.wrote.push((now, session, n));
                 }
             }
             _ => {}
@@ -440,6 +458,8 @@ struct Wire {
     to: SocketAddr,
     from: SocketAddr,
     data: Vec<u8>,
+    /// It went through the receiving socket's buffer ([`RecvBuf`]) and the host read it.
+    read: bool,
 }
 impl PartialEq for Wire {
     fn eq(&self, o: &Self) -> bool {
@@ -471,6 +491,10 @@ pub struct RateLimit {
     rates: HashMap<SocketAddr, u64>,
     queue: usize,
     lanes: HashMap<SocketAddr, VecDeque<u64>>,
+    /// An address every sender reaches through one shared lane (a bottleneck in front of it), if any.
+    shared: Option<SocketAddr>,
+    /// Datagrams the full queues dropped.
+    pub drops: usize,
 }
 
 impl RateLimit {
@@ -481,7 +505,28 @@ impl RateLimit {
             rates: HashMap::new(),
             queue,
             lanes: HashMap::new(),
+            shared: None,
+            drops: 0,
         }
+    }
+
+    /// Every datagram to `to` goes through one lane at the default rate, whoever sends it: a bottleneck shared by the
+    /// senders in front of `to`, as a shaper on its access link. Datagrams to any other address go unshaped.
+    #[must_use]
+    pub const fn with_shared_to(mut self, to: SocketAddr) -> Self {
+        self.shared = Some(to);
+        self
+    }
+
+    /// As [`depart`](Self::depart), for a datagram from `from` to `to`: the shared lane when `to` is behind it.
+    pub fn depart_to(&mut self, from: SocketAddr, to: SocketAddr, now: u64, len: usize) -> Option<u64> {
+        let left = match self.shared {
+            Some(s) if s == to => self.depart(to, now, len),
+            Some(_) => Some(now),
+            None => self.depart(from, now, len),
+        };
+        self.drops += usize::from(left.is_none());
+        left
     }
 
     /// The datagrams `from` sends go at `bps` bits per second.
@@ -509,6 +554,57 @@ impl RateLimit {
     }
 }
 
+/// The receive buffer of one node's socket: a datagram to `addr` waits in it until the host has read the datagrams
+/// before it, at `bps` bits per second, and is delivered then. One that finds the buffer holding more than `cap` bytes
+/// with it is dropped, as a full socket drops it (Linux counts it in `RcvbufErrors`). Deterministic.
+#[derive(Debug, Clone)]
+pub struct RecvBuf {
+    pub addr: SocketAddr,
+    pub cap: usize,
+    pub bps: u64,
+    /// When each datagram in the buffer is read, and its length.
+    queue: VecDeque<(u64, usize)>,
+    held: usize,
+    /// The most bytes the buffer held at once.
+    pub peak: usize,
+    /// The datagrams dropped: when, from whom, and their bytes.
+    pub dropped: Vec<(u64, SocketAddr, Vec<u8>)>,
+}
+
+impl RecvBuf {
+    /// A buffer of `cap` bytes in front of `addr`, read at `bps` bits per second.
+    pub fn new(addr: SocketAddr, cap: usize, bps: u64) -> Self {
+        Self {
+            addr,
+            cap,
+            bps,
+            queue: VecDeque::new(),
+            held: 0,
+            peak: 0,
+            dropped: Vec::new(),
+        }
+    }
+
+    /// When the host reads a datagram of `len` bytes that arrives at `now`, or `None` when the buffer has no room.
+    fn admit(&mut self, now: u64, len: usize) -> Option<u64> {
+        while let Some(&(t, l)) = self.queue.front()
+            && t <= now
+        {
+            self.queue.pop_front();
+            self.held -= l;
+        }
+        if self.held + len > self.cap {
+            return None;
+        }
+        let start = self.queue.back().map_or(now, |b| b.0).max(now);
+        let finish = start + (len as u64 * 8 * SEC_NS).div_ceil(self.bps);
+        self.queue.push_back((finish, len));
+        self.held += len;
+        self.peak = self.peak.max(self.held);
+        Some(finish)
+    }
+}
+
 /// Nodes on one network with a fixed one-way delay, on virtual time.
 pub struct CoreNet<const K: usize = CK> {
     pub nodes: Vec<TNode<K>>,
@@ -532,6 +628,8 @@ pub struct CoreNet<const K: usize = CK> {
     pub capture: bool,
     pub captured: Vec<(SocketAddr, SocketAddr, Vec<u8>)>,
     pub tapped: Vec<(u64, SocketAddr, SocketAddr, usize)>,
+    /// The receive buffer of one node's socket; datagrams to other nodes are delivered as they arrive.
+    pub rcvbuf: Option<RecvBuf>,
 }
 
 impl CoreNet {
@@ -606,6 +704,7 @@ impl<const K: usize> CoreNet<K> {
             capture: false,
             captured: Vec::new(),
             tapped: Vec::new(),
+            rcvbuf: None,
         }
     }
 
@@ -638,6 +737,7 @@ impl<const K: usize> CoreNet<K> {
             to,
             from,
             data,
+            read: false,
         });
     }
 
@@ -677,7 +777,7 @@ impl<const K: usize> CoreNet<K> {
                     None
                 } else {
                     match self.rate.as_mut() {
-                        Some(r) => r.depart(local, now, chunk.len()),
+                        Some(r) => r.depart_to(local, remote, now, chunk.len()),
                         None => Some(now),
                     }
                 };
@@ -698,6 +798,7 @@ impl<const K: usize> CoreNet<K> {
                         to: remote,
                         from,
                         data: chunk.to_vec(),
+                        read: false,
                     });
                 }
             }
@@ -762,6 +863,16 @@ impl<const K: usize> CoreNet<K> {
                     Some((inside, _)) if w.to == inside => SocketAddr::from(([0, 0, 0, 0], 0)),
                     _ => w.to,
                 };
+                // A datagram to the node behind a receive buffer waits there until the host reads it, or is dropped.
+                if !w.read
+                    && let Some(rb) = self.rcvbuf.as_mut().filter(|rb| rb.addr == to)
+                {
+                    match rb.admit(self.now, w.data.len()) {
+                        Some(at) => self.wires.push(Wire { at, read: true, ..w }),
+                        None => rb.dropped.push((self.now, w.from, w.data)),
+                    }
+                    continue;
+                }
                 if let Some(i) = self.node_at(to) {
                     let mut data = w.data;
                     self.delivered += 1;

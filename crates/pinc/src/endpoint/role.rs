@@ -43,6 +43,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             admission: self.admission,
             batch: self.batch,
             mtu: self.mtu,
+            recv_buffer: self.recv_buffer,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,

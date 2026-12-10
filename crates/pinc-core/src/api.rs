@@ -762,7 +762,8 @@ pub struct NodeStats {
     /// Datagrams sent.
     pub datagrams_out: u64,
     /// Datagrams dropped before any connection (unroutable, too large, floors, the half-open cap, a full table), and
-    /// the rejects dropped because the queue of rejects waiting to be sent was full.
+    /// the rejects dropped because the queue of rejects waiting to be sent was full. A first flight the cap refuses
+    /// counts here whether or not a retry answers it.
     pub dropped_in: u64,
     /// Datagrams a connection produced that could not leave: the path they were for is gone, or the buffer offered
     /// for a datagram kept from the last call or for a reject is shorter than it.
@@ -814,6 +815,38 @@ pub struct NodeStats {
     /// ([`Endpoint::session_taken`](crate::Endpoint::session_taken)): their handshakes are under way, or their
     /// `Incoming` waits to be read.
     pub owed: usize,
+    /// Retry packets sent: first flights the half-open cap refused, answered with an address-validation token.
+    pub retries_sent: u64,
+    /// Retry packets waiting to be sent (at most [`RETRIES`](crate::RETRIES)).
+    pub retries_waiting: usize,
+    /// Retries not offered because the ring was full; the dialer resends on its own timer.
+    pub retries_dropped: u64,
+    /// Sessions admitted past the half-open cap on a retry token that opened.
+    pub token_admitted: u64,
+    /// Unauthenticated sessions admitted on a retry token and not established yet: they count against their own bound,
+    /// the smaller of [`MAX_TOKEN_HALF_OPEN`](crate::MAX_TOKEN_HALF_OPEN) and a quarter of the room the host left.
+    pub token_half_open: usize,
+    /// First flights behind a token that opened and could not wait: the queue of dialers waiting for a place was full
+    /// and no IP in it held two entries more than theirs. No new retry answers them, and the dialer resends on its own
+    /// timer.
+    pub token_refused: u64,
+    /// Dialers waiting to be admitted behind their token now (at most `TOKEN_WAIT`).
+    pub token_waiting: usize,
+    /// Flights behind an opened token past the half-open cap that the token bound, the pace of token admissions or the
+    /// dialers already waiting held back, queued to wait.
+    pub token_queued: u64,
+    /// Waiting dialers sent a new retry as a place under the cap, or under the bound at the pace, freed, oldest first.
+    pub token_served: u64,
+    /// Waiting entries a full queue gave up to a newcomer: the newest of the address that held the most, two or more
+    /// over the newcomer's (an address is an IPv4 address, or an IPv6 /64).
+    pub token_evicted: u64,
+    /// The bytes of the budget of first windows ([`EndpointConfig::first_windows`](crate::EndpointConfig::first_windows))
+    /// reserved now: an initial window per first flight answered whose dialer's window has not all arrived or lapsed.
+    /// Always 0 while the budget is off.
+    pub first_window_bytes: u64,
+    /// Times the answer to a first flight waited because one more initial window did not fit the budget, or an answer
+    /// it must not overtake waited (each wait ends when the room grows).
+    pub first_window_held: u64,
 }
 
 /// A peer in the round-trip table.

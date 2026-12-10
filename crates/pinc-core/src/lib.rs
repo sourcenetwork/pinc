@@ -60,6 +60,7 @@ mod commands;
 mod endpoint;
 mod events;
 mod ext_in;
+mod first;
 mod heap;
 mod iface;
 mod keepalive;
@@ -68,6 +69,7 @@ mod orphan;
 mod queue;
 mod reach;
 mod relay_net;
+mod retry;
 mod rtt;
 mod rx;
 pub mod sizes;
@@ -91,6 +93,7 @@ pub use endpoint::{CID_LEN, Endpoint, EndpointConfig, MAX_ALPNS, MAX_DATAGRAM, M
 pub use ext_in::EXT_BODY_MAX;
 #[cfg(feature = "trace")]
 pub use ext_in::trace::ExtInProbe;
+pub use first::{FIRST_FLOOR, FIRST_LIFE, FIRST_WINDOWS, first_windows_for};
 pub use heap::DeadlineHeap;
 pub use iface::{IfaceEvent, IfaceId};
 pub use keepalive::{
@@ -108,8 +111,9 @@ pub use reach::REACH_BODY_MAX;
 #[cfg(feature = "trace")]
 pub use reach::trace::ReachProbe;
 pub use relay_net::{LOCAL_RELAY, RELAY_V4, is_relay_addr, relay_addr, relay_parts};
+pub use retry::{PROMISE_LIFE, PROMISES, RETRIES, TOKEN_LIFE_S, TOKEN_WAIT};
 pub use rtt::{FIRST_RESEND, FLOOR_MAX, HUB_RESEND, NodeRtt, PEER_RTTS, SLOW_RTT};
-pub use rx::{HALF_OPEN_HOLD, HALF_OPEN_LIFE, MAX_HALF_OPEN, Taken};
+pub use rx::{HALF_OPEN_HOLD, HALF_OPEN_LIFE, MAX_HALF_OPEN, MAX_TOKEN_HALF_OPEN, TOKEN_PACE_MIN, Taken};
 #[cfg(feature = "trace")]
 pub use rx::{HalfOpenSlot, RouteView};
 #[cfg(feature = "trace")]

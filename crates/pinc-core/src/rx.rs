@@ -15,12 +15,24 @@
 //! ticket store and is unused (single use), checked before any state is held, because that binder proves a past
 //! session. A short Initial and a Hello are screened first (`screen_first`): one the responder would only reject (a
 //! prekey or ticket this node does not hold) is answered by the endpoint without a session (`stateless`), one it would
-//! not answer at all is dropped, and neither takes a half-open slot. Every server session a first flight makes is owed to
-//! the host until the host reads its `Incoming` (`session_taken`) or it ends, and while the owed sessions fill the room
-//! the host has left to accept them (`set_backlog_room`) no first flight starts one, before a ticket is opened and with
-//! nothing kept, so a session that finishes its handshake always has a place to wait. Of that room the sessions that
-//! count towards the 256 hold at most half (rounded up), so first flights that never finish cannot reserve all of it
-//! and a peer that resumes with a ticket still finds a place. A later part of a first message that arrives before
+//! not answer at all is dropped, and neither takes a half-open slot. A first flight the cap refuses is answered with a
+//! retry token and nothing is kept for it (see `retry`); the flight that comes back behind a token that opens for its
+//! address and id is exempt from the 256 as a resumption is, because the token proves the address hears this node, but
+//! it counts against a bound of its own: fewer than [`MAX_TOKEN_HALF_OPEN`] such sessions and fewer than a quarter of
+//! the room the host left (rounded down). The sessions of both counts then hold at most 384 slots and about three
+//! quarters of the room, and the last quarter stays for peers that resume. A flight behind a token that the bound or
+//! the pace of token admissions holds back waits in the token queue and is served with a new retry as they allow (see
+//! `retry`); a queue its address may take no place in refuses it with no new retry, so a token never loops. The bound
+//! is the endpoint's, not an address's: a host with many addresses would get past a cap per address, which would also
+//! hold state per address; the one bound keeps what all addresses together hold to it, for their 30 s, and leaves the
+//! 256 and the resumers' place as they were.
+//! The token leads the flight's datagram as a retry packet, which every reading of the flight skips. Every server
+//! session a first flight makes is owed to the host until the host reads its `Incoming` (`session_taken`) or it ends,
+//! and while the owed sessions fill the room the host has left to accept them (`set_backlog_room`) no first flight
+//! starts one, before a ticket or a token is opened and with nothing kept and no retry offered, so a session that
+//! finishes its handshake always has a place to wait. Of that room the sessions that count towards the 256 hold at most
+//! half (rounded up), so first flights that never finish cannot reserve all of it and a peer that resumes with a ticket
+//! still finds a place. A later part of a first message that arrives before
 //! the part that starts it is held for a moment in the endpoint's small table of such datagrams (see `orphan`) and
 //! handed to the session once the first part has created it.
 //!
@@ -34,12 +46,13 @@ use pinc_security::message::{FULL_INITIAL_MIN, MAX_MESSAGE_LEN, MessageType, RES
 use pinc_security::responder::{Screen, screen_first};
 use pinc_security::{AeadSet, ConnId, Env, Failure};
 use pinc_transport::conn::{Connection, Drop, PathId, ServerParams, connect_limit};
-use pinc_transport::packet::{LongHeader, LongType, short_dcid};
+use pinc_transport::packet::{LongHeader, LongType, RETRY_TOKEN_LEN, short_dcid};
 use pinc_wire::Reader;
 
 use crate::endpoint::{CID_LEN, MAX_DATAGRAM, env, ep_impl, lent};
 use crate::orphan::ORPHAN_MAX;
 use crate::relay_net::is_relay_addr;
+use crate::retry::Wait;
 use crate::slot::State;
 use crate::trace::trace;
 
@@ -47,6 +60,16 @@ use crate::trace::trace;
 const MAX_CANDIDATES: usize = 4;
 /// The most unauthenticated sessions.
 pub const MAX_HALF_OPEN: usize = 256;
+/// The most unauthenticated sessions admitted behind a retry token, beside the [`MAX_HALF_OPEN`]: half as many, so the
+/// two together hold at most 384 slots.
+// vertexia: the reference model holds at most `MAX_UNAUTH = 256` unauthenticated sessions and lists 256 as its
+// capacity. This is a deliberate departure (pinc#157): up to 128 more, behind retry tokens that show the address hears
+// this node, each living `HALF_OPEN_LIFE` and counting against a quarter of the host's accept room. The 256 for flights
+// without a token are the reference's. Upgrade path: none needed; it is the responder's count alone.
+pub const MAX_TOKEN_HALF_OPEN: usize = MAX_HALF_OPEN / 2;
+/// The least token admissions a pace interval lets in past the cap (`token_pace`): two initial windows, as the budget
+/// of first windows of a host with Linux's stock socket buffer holds.
+pub const TOKEN_PACE_MIN: usize = 2;
 /// How long an unauthenticated session lives on a node that is not thin (30 s), until it answers as a responder. It
 /// lives as long as an unestablished handshake may last ([`connect_limit`]), so a thin node keeps it twice as long.
 pub const HALF_OPEN_LIFE: u64 = connect_limit(false);
@@ -77,8 +100,25 @@ fn peek(buf: &[u8]) -> Option<(ConnId, bool)> {
     }
 }
 
-/// The destination id and first message type of a long Handshake packet that starts a message.
+/// The token a dialer puts in front of its first flight after a retry, if the datagram starts with one, and where the
+/// flight's own packets start (0 when there is no retry packet).
+fn echoed(buf: &[u8]) -> (Option<[u8; RETRY_TOKEN_LEN]>, usize) {
+    match LongHeader::parse(buf) {
+        Ok((h, hlen)) if h.ty == LongType::Retry => {
+            let end = hlen.saturating_add(h.body_len);
+            let token = buf
+                .get(hlen..end)
+                .and_then(|b| <[u8; RETRY_TOKEN_LEN]>::try_from(b).ok());
+            (token, end)
+        }
+        _ => (None, 0),
+    }
+}
+
+/// The destination id and first message type of a long Handshake packet that starts a message (behind a retry token
+/// if one leads the datagram).
 fn classify(buf: &[u8]) -> Option<First<'_>> {
+    let buf = buf.get(echoed(buf).1..)?;
     let (h, hlen) = LongHeader::parse(buf).ok()?;
     if h.ty != LongType::Handshake {
         return None;
@@ -103,8 +143,9 @@ fn classify(buf: &[u8]) -> Option<First<'_>> {
 }
 
 /// The destination id and message length of a long Handshake packet that carries a part of a message other than its
-/// start.
+/// start (behind a retry token if one leads the datagram).
 fn later_part(buf: &[u8]) -> Option<(ConnId, u64)> {
+    let buf = buf.get(echoed(buf).1..)?;
     let (h, hlen) = LongHeader::parse(buf).ok()?;
     if h.ty != LongType::Handshake {
         return None;
@@ -266,6 +307,7 @@ ep_impl! {
         buf: &mut [u8],
     ) -> Result<(), Drop> {
         let pid = self.path_id(local, remote);
+        let len = buf.len();
         let Some(slot) = self.slots.get_mut(i) else { return Err(Drop::Unroutable) };
         let Some(conn) = slot.conn.as_mut() else { return Err(Drop::Closed) };
         // Back-pressure: while the session's held events are all unrecoverable, or the host's queue is near full of
@@ -306,6 +348,10 @@ ep_impl! {
         // A source the ledger does not hold, on a session with no held path, has nothing to set: nothing is looked up.
         if self.rx_held || conn.has_held_paths() {
             conn.set_path_held(pid, self.rx_held);
+        }
+        // What the dialer sent comes off the reservation its answer took in the budget of first windows (`first.rs`).
+        if r.is_ok() {
+            self.first_arrived(i, len, now);
         }
         self.settle(i, now);
         if let Some((path, rtt)) = returned {
@@ -359,47 +405,89 @@ ep_impl! {
         if buf.len() < floor {
             self.counters.first_too_short += 1;
             self.counters.dropped_in += 1;
-            self.note_first(now, 0, false);
+            self.note_first(now, 0, 0);
             return;
         }
         // Back-pressure: every session this node owes its host would have to wait to be accepted, so while they fill
-        // the room the host has left none starts, before a ticket is opened and with nothing kept (the holders of the
-        // flight's id are left as they are); the dialer sends the flight again on its own timer.
+        // the room the host has left none starts, before a ticket or a retry token is opened, with nothing kept and no
+        // retry offered (the holders of the flight's id are left as they are); the dialer sends the flight again on its
+        // own timer.
         if self.owed >= self.backlog_room {
             self.counters.backlog_refused += 1;
-            self.note_first(now, 0, false);
+            self.note_first(now, 0, 0);
             return;
         }
         let resume = match first.kind {
             MessageType::ShortInitial | MessageType::ResumeHello => match self.screen(now, &first) {
                 Screen::Admit { resume } => resume,
                 Screen::Reject(message) => {
-                    self.note_first(now, 2, false);
+                    self.note_first(now, 2, 0);
                     self.reject_stateless(now, local, remote, (first.odcid, first.scid), &message);
                     return;
                 }
                 Screen::Drop => {
                     self.counters.dropped_in += 1;
-                    self.note_first(now, 3, false);
+                    self.note_first(now, 3, 0);
                     return;
                 }
             },
             _ => false,
         };
+        // A flight behind a retry token that opens for its address and id is exempt from the cap as a resumption is,
+        // while the sessions behind tokens hold fewer than their own bound: the smaller of the code's and a quarter of
+        // the room, so the two counts leave the room's last quarter to peers that resume. Past it the flight goes to
+        // the cap as any other.
+        let opened = !resume && echoed(buf).0.is_some_and(|t| self.retries.opens(now, &remote, &first.odcid, &t));
+        let token_room = self.token_half_open < self.token_bound();
         // Sessions whose peer is not authenticated yet hold at most half of that room (rounded up): what first flights
         // that never finish can reserve leaves the other half to peers that resume with a ticket.
-        let cap = MAX_HALF_OPEN.min(self.backlog_room.div_ceil(2));
-        let admitted = resume || self.half_open < cap;
-        self.note_first(now, u64::from(admitted), resume);
+        let cap = self.half_open_cap();
+        // Under the cap a flight behind a token goes in as any flight does and takes the cap's place: were it exempt
+        // there, every place the cap frees would let every waiting token flight in at once. Past the cap, the sessions
+        // behind tokens come at a pace (`token_pace`): a flight the queue served was promised its place and goes in;
+        // another goes in while nobody waits, a place under the bound is not promised and the pace has room; else it
+        // waits in the queue.
+        let promised = opened && self.retries.redeem(now, &remote, &first.odcid);
+        let token = opened
+            && token_room
+            && self.half_open >= cap
+            && (promised || (self.retries.token_waiting() == 0 && self.token_place(now) && self.token_pace_take(now)));
+        let admitted = resume || token || self.half_open < cap;
+        let exempt = if resume { 1 } else if token { 2 } else if opened { 3 } else { 0 };
+        self.note_first(now, u64::from(admitted), exempt);
         if !admitted {
+            if opened {
+                // Behind a token that opened, past the cap, held back by the token bound or the pace: the dialer waits in
+                // the token queue (`retry`), served oldest first as the bound and the pace allow; a full queue its
+                // address may take no place in refuses it, with no new retry, so no token loops.
+                match self.retries.wait(now, local, remote, first.scid, first.odcid) {
+                    Wait::Already => {}
+                    Wait::Queued => self.counters.token_queued += 1,
+                    Wait::Evicted => {
+                        self.counters.token_queued += 1;
+                        self.counters.token_evicted += 1;
+                    }
+                    Wait::Refused => self.counters.token_refused += 1,
+                }
+            } else if token_room && self.retries.keyed(&mut self.drbg) {
+                // At the cap, a flight that met its floor and the room gets a retry token instead of a session, while
+                // the token bound has room for it: nothing is kept for its peer but the retry in a bounded ring, sent
+                // through the ledger. A flight that comes here as another holder of an id (see `offer`) is answered the
+                // same way: its token, bound to the same id, comes back to `offer`, which hands it here again only
+                // while the id has room for another holder.
+                let queued = self.retries.push(now, local, remote, first.scid, first.odcid);
+                self.counters.retries_dropped += u64::from(!queued);
+                trace!(self, now, Retry { queued: u64::from(queued), waiting: self.retries.waiting() as u64 });
+            }
             self.counters.dropped_in += 1;
             return;
         }
         let (odcid, total) = (first.odcid, first.total);
-        let Some(i) = self.accept(now, odcid, resume) else {
+        let Some(i) = self.accept(now, odcid, !resume && !token, token) else {
             self.counters.dropped_in += 1;
             return;
         };
+        self.counters.token_admitted += u64::from(token);
         // A drop reason is counted by the connection itself.
         let _ = self.deliver(i, now, local, remote, buf);
         self.replay_held(i, now, odcid, total, remote);
@@ -420,19 +508,139 @@ ep_impl! {
     }
 
     /// Record the decision on a first message: `admitted` 1 a session may start, 0 refused (the floor, the room or the
-    /// cap), 2 answered with a reject because the prekey or ticket is not held, 3 dropped without an answer.
+    /// cap), 2 answered with a reject because the prekey or ticket is not held, 3 dropped without an answer; `exempt`
+    /// what exempts it from the cap, 0 nothing, 1 a ticket that opens, 2 a retry token that opens, 3 a retry token that
+    /// opens but does not exempt the flight (under the cap, or with the token bound full or the pace spent).
     #[cfg_attr(
         not(feature = "trace"),
         allow(unused_variables, clippy::unused_self, reason = "only the trace reads them")
     )]
-    fn note_first(&mut self, now: u64, admitted: u64, resume: bool) {
+    fn note_first(&mut self, now: u64, admitted: u64, exempt: u64) {
         trace!(self, now, HalfOpen {
             admitted,
             half_open: self.half_open as u64,
-            resume: u64::from(resume),
+            resume: exempt,
             room: self.backlog_room.min(i32::MAX as usize) as u64,
             owed: self.owed as u64,
         });
+    }
+
+    /// The bound of the sessions behind tokens: [`MAX_TOKEN_HALF_OPEN`] and a quarter of the room, rounded down.
+    pub(crate) fn token_bound(&self) -> usize {
+        MAX_TOKEN_HALF_OPEN.min(self.backlog_room / 4)
+    }
+
+    /// The half-open cap: half of the room, rounded up, and never more than [`MAX_HALF_OPEN`].
+    fn half_open_cap(&self) -> usize {
+        MAX_HALF_OPEN.min(self.backlog_room.div_ceil(2))
+    }
+
+    /// The free places a served dialer may take: those under the half-open cap, which need no pace, and those under the
+    /// token bound, which the pace lets in. The promises made take them first.
+    fn token_places(&self) -> (usize, usize) {
+        (
+            self.half_open_cap().saturating_sub(self.half_open),
+            self.token_bound().saturating_sub(self.token_half_open),
+        )
+    }
+
+    /// Whether a place is free and not promised to a served dialer.
+    fn token_place(&self, now: u64) -> bool {
+        let (cap, bound) = self.token_places();
+        self.retries.promises(now) < cap + bound
+    }
+
+    /// The token admissions a pace interval lets in: as many as [`pace_windows`](crate::EndpointConfig::pace_windows)
+    /// holds initial windows, so the sessions a burst brings in behind tokens send no more in a round trip than the
+    /// responder's socket takes at once; at least [`TOKEN_PACE_MIN`], at most [`MAX_TOKEN_HALF_OPEN`]. With the pace
+    /// off the bound alone holds the token sessions.
+    pub(crate) fn token_pace(&self) -> usize {
+        let bytes = self.cfg.pace_windows;
+        if bytes == 0 {
+            return MAX_TOKEN_HALF_OPEN;
+        }
+        let windows = usize::try_from(bytes / pinc_transport::recovery::INITIAL_CWND).unwrap_or(usize::MAX);
+        windows.clamp(TOKEN_PACE_MIN, MAX_TOKEN_HALF_OPEN)
+    }
+
+    /// The pace interval: a round trip of the node, the larger of its peak (`tgr`, which every session's samples move,
+    /// the responder's own included) and its handshake average (`lrtt`), at least
+    /// [`FIRST_FLOOR`](crate::first::FIRST_FLOOR) (also before any sample) and at most
+    /// [`FIRST_LIFE`](crate::first::FIRST_LIFE).
+    fn token_interval(&self) -> u64 {
+        let rtt = self.rtt.tgr().max(self.rtt.lrtt());
+        rtt.clamp(crate::first::FIRST_FLOOR, crate::first::FIRST_LIFE)
+    }
+
+    /// Start a new pace interval when the current one is over.
+    fn token_pace_roll(&mut self, now: u64) {
+        if now >= self.token_pace_at.saturating_add(self.token_interval()) {
+            self.token_pace_at = now;
+            self.token_pace_used = 0;
+        }
+    }
+
+    /// Take one token admission of the pace. Returns whether the pace had room.
+    fn token_pace_take(&mut self, now: u64) -> bool {
+        self.token_pace_roll(now);
+        let room = self.token_pace_used < self.token_pace();
+        self.token_pace_used += usize::from(room);
+        room
+    }
+
+    /// When a waiting dialer may next be served, if one waits for the clock: for a promise to lapse while the promises
+    /// fill the free places or every promise cell is taken, or for the next pace interval while the places under the
+    /// cap are promised and this interval's pace is spent. A dialer that waits for a place waits for no clock: the
+    /// session that ends or finishes its handshake frees it, and the next poll serves it.
+    pub(crate) fn token_pace_next(&self) -> Option<u64> {
+        let (cap, bound) = self.token_places();
+        if self.retries.token_waiting() == 0 || cap + bound == 0 {
+            return None;
+        }
+        let promised = self.retries.promised();
+        if promised >= cap + bound || promised >= crate::retry::PROMISES {
+            return self.retries.promise_next();
+        }
+        (promised >= cap && self.token_pace_used >= self.token_pace())
+            .then(|| self.token_pace_at.saturating_add(self.token_interval()))
+    }
+
+    /// Whether a waiting dialer can be served at the next poll: a place is free and a promise cell too, under the cap
+    /// or else under the bound with the pace not spent.
+    pub(crate) fn token_ready(&self) -> bool {
+        let (cap, bound) = self.token_places();
+        let promised = self.retries.promised();
+        self.retries.token_waiting() > 0
+            && promised < cap + bound
+            && promised < crate::retry::PROMISES
+            && (promised < cap || self.token_pace_used < self.token_pace())
+    }
+
+    /// Serve the waiting dialers, oldest first, as the free places let in: each gets a new retry and a promise of its
+    /// place. A place under the cap is given at once; a place under the token bound only while the pace has room.
+    pub(crate) fn token_serve(&mut self, now: u64) {
+        if self.retries.token_waiting() == 0 {
+            return;
+        }
+        self.retries.expire_promises(now);
+        self.token_pace_roll(now);
+        while self.retries.token_waiting() > 0 {
+            let (cap, bound) = self.token_places();
+            let promised = self.retries.promised();
+            let paced = promised >= cap;
+            if promised >= cap + bound || (paced && self.token_pace_used >= self.token_pace()) || !self.retries.serve(now) {
+                return;
+            }
+            self.token_pace_used += usize::from(paced);
+            self.counters.token_served += 1;
+        }
+    }
+
+    /// Whether the ring of retries is full: a host that reads many datagrams before it sends sends first, so every
+    /// first flight the half-open cap refuses can be offered one.
+    #[must_use]
+    pub const fn retries_full(&self) -> bool {
+        self.retries.full()
     }
 
     /// What the responder would do with the first message of `first`: a message that is not whole in its first packet
@@ -444,10 +652,11 @@ ep_impl! {
         screen_first(&mut self.stores, &alpns, own, now, first.kind, message)
     }
 
-    /// Create the server session for a first handshake message.
+    /// Create the server session for a first handshake message; `counted` when it counts against the half-open cap
+    /// (neither a resumption nor a flight behind a retry token), `token` when it counts against the token bound.
     // Out of line, as `free_slot`: a whole connection moves here.
     #[inline(never)]
-    fn accept(&mut self, now: u64, odcid: ConnId, resume: bool) -> Option<usize> {
+    fn accept(&mut self, now: u64, odcid: ConnId, counted: bool, token: bool) -> Option<usize> {
         let alpns = self.alpn_list()?;
         let (i, mem) = self.alloc_slot(false, now)?;
         let cfg = self.conn_config(None);
@@ -476,10 +685,14 @@ ep_impl! {
         slot.m.odcid = Some(odcid);
         slot.m.unauth = true;
         slot.m.owed = true;
-        slot.m.half_open = !resume;
+        slot.m.half_open = counted;
+        slot.m.token = token;
         self.owed += 1;
-        if !resume {
+        if counted {
             self.half_open += 1;
+        }
+        if token {
+            self.token_half_open += 1;
         }
         self.sync_cids(i, true);
         trace!(self, now, Session { slot: i as u64, step: 0, dialer: 0 });
@@ -542,6 +755,8 @@ pub struct HalfOpenSlot {
     pub life: u64,
     /// The session counts against [`MAX_HALF_OPEN`].
     pub counted: bool,
+    /// The session was admitted behind a retry token and counts against [`MAX_TOKEN_HALF_OPEN`].
+    pub token: bool,
     /// The deadline the session holds in the endpoint's heap.
     pub deadline: Option<u64>,
     /// A server session the host has not taken yet (`session_taken`), counted in `NodeStats::owed`.
@@ -559,6 +774,7 @@ ep_impl! {
             unauth: s.m.unauth,
             life: s.half_open_life(self.rtt.thin_node()),
             counted: s.m.half_open,
+            token: s.m.token,
             deadline: self.heap.deadline(i),
             owed: s.m.owed,
         })

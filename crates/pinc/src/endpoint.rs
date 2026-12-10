@@ -83,6 +83,7 @@ impl Pinc {
             admission: AllowAll,
             batch: 8,
             mtu: 1500,
+            recv_buffer: 0,
             local: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
             carriers: NoCarriers,
             hub: false,
@@ -109,6 +110,7 @@ pub struct Builder<S = SoftwareStore, D = NoDiscovery, A = AllowAll, C = NoCarri
     admission: A,
     batch: usize,
     mtu: u16,
+    recv_buffer: usize,
     local: SocketAddr,
     carriers: C,
     hub: bool,
@@ -161,6 +163,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             admission: self.admission,
             batch: self.batch,
             mtu: self.mtu,
+            recv_buffer: self.recv_buffer,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -233,6 +236,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             admission: self.admission,
             batch: self.batch,
             mtu: self.mtu,
+            recv_buffer: self.recv_buffer,
             local: self.local,
             carriers: CarrierFns::new(open, read, write, close),
             hub: self.hub,
@@ -256,6 +260,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             admission: self.admission,
             batch: self.batch,
             mtu: self.mtu,
+            recv_buffer: self.recv_buffer,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -320,6 +325,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             admission: hook,
             batch: self.batch,
             mtu: self.mtu,
+            recv_buffer: self.recv_buffer,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -345,6 +351,19 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
     #[must_use]
     pub const fn batch(mut self, n: usize) -> Self {
         self.batch = n;
+        self
+    }
+
+    /// The receive buffer of the host's socket in bytes, as the system reports it (`SO_RCVBUF`). Setting it turns the
+    /// budget of first windows on: the endpoint answers at once only as many dialers as half of it holds the initial
+    /// windows of (the kernel charges a datagram about twice its bytes), and the rest a moment later as those windows
+    /// arrive, so a burst of dialers no longer overflows the socket with the windows they send behind their Finish
+    /// (pinc#427); it also sizes the pace of token admissions past the half-open cap. The cost: an answer that waits
+    /// adds its wait to its dialer's handshake, so a few dialers at once into a slow path connect later. Not set, the
+    /// budget is off and the pace is four windows (176,000 bytes).
+    #[must_use]
+    pub const fn recv_buffer(mut self, bytes: usize) -> Self {
+        self.recv_buffer = bytes;
         self
     }
 }
@@ -449,6 +468,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             admission,
             batch: _,
             mtu,
+            recv_buffer,
             local,
             carriers,
             hub,
@@ -479,6 +499,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             admit: admission,
             max_gso: gso,
             mtu,
+            recv_buffer,
             locals: interfaces(local),
             relays: relays.clone(),
             hub,

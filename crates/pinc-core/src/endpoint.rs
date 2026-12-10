@@ -102,6 +102,17 @@ pub struct EndpointConfig {
     /// taken from its round trip. A wait of 20 s or more (the time
     /// after which a session counts as quiet) is cut to just under it.
     pub probe_window: u64,
+    /// The most bytes of initial windows a responder lets its dialers send at once (`first.rs`): it answers a first
+    /// flight only while the initial windows of the sessions it answered and has not heard out fit, and an answer that
+    /// does not fit waits for the room. 0, the default: off, every first flight is answered at once. A host whose
+    /// dialers upload in bursts into one socket sets it, [`first_windows_for`](crate::first_windows_for) its receive
+    /// buffer for example. A value below one initial window counts as one, so a session alone is never held.
+    pub first_windows: u64,
+    /// The bytes of initial windows whose sessions a pace interval admits behind retry tokens past the half-open cap
+    /// (`rx.rs` `token_pace`): one session per initial window, at least two. [`FIRST_WINDOWS`](crate::FIRST_WINDOWS)
+    /// by default; a host that knows its socket's receive buffer sets it from that
+    /// ([`first_windows_for`](crate::first_windows_for)). 0 turns the pace off: the token bound alone holds them.
+    pub pace_windows: u64,
 }
 
 /// The path id of entry `index` of the path table, whose entry holds `generation`.
@@ -122,6 +133,8 @@ impl EndpointConfig {
             tickets_per_session: 1,
             ticket_lifetime_s: pinc_security::tickets::DEFAULT_TICKET_LIFETIME_S,
             probe_window: 0,
+            first_windows: 0,
+            pace_windows: crate::FIRST_WINDOWS,
         }
     }
 }
@@ -150,6 +163,14 @@ pub(crate) struct Counters {
     pub(crate) stateless_rejects: u64,
     pub(crate) stateless_refused: u64,
     pub(crate) retired: u64,
+    pub(crate) retries_sent: u64,
+    pub(crate) retries_dropped: u64,
+    pub(crate) token_admitted: u64,
+    pub(crate) token_refused: u64,
+    pub(crate) token_queued: u64,
+    pub(crate) token_served: u64,
+    pub(crate) token_evicted: u64,
+    pub(crate) first_held: u64,
 }
 
 /// The endpoint; see the module docs.
@@ -189,6 +210,19 @@ pub struct Endpoint<
     pub(crate) free: u32,
     pub(crate) live: usize,
     pub(crate) half_open: usize,
+    /// Unauthenticated sessions admitted behind a retry token (`Meta::token`), under their own bound.
+    pub(crate) token_half_open: usize,
+    /// The start of the current interval of the token pace and the token admissions in it (`rx.rs`).
+    pub(crate) token_pace_at: u64,
+    pub(crate) token_pace_used: usize,
+    /// The bytes of the budget of first windows the sessions hold (`Meta::first`, `first.rs`), and the part of them
+    /// held by answers to unvalidated first flights.
+    pub(crate) first_used: u64,
+    pub(crate) first_unval: u64,
+    /// The answers waiting for room in the budget, oldest first (`Meta::first_next`): 0 validated, 1 unvalidated. An
+    /// entry can name a slot that was freed or reused since; it is skipped.
+    pub(crate) first_head: [u32; 2],
+    pub(crate) first_tail: [u32; 2],
     pub(crate) demux: Table<ConnId, u32, D>,
     pub(crate) by_peer: Table<NodeId, u32, K>,
     /// The remote address of each session whose active path is validated and direct, to its slot (`Meta::route`).
@@ -250,9 +284,11 @@ pub struct Endpoint<
     pub(crate) rejoin_sent: Table<SocketAddr, u64, REJOIN_ADDRS>,
     pub(crate) counters: Counters,
     pub(crate) trace: TraceLog,
-    /// The rejects the endpoint answers first messages with, without a session, that wait to be sent. Declared last:
-    /// it is touched only when a first message is rejected, and placed here it moves no field a packet touches.
+    /// The rejects the endpoint answers first messages with, without a session, that wait to be sent, and the retry key
+    /// with the retries waiting to leave (see `retry`). Declared last: they are touched only when a first message is
+    /// rejected or refused at the half-open cap, and placed here they move no field a packet touches.
     pub(crate) rejects: crate::stateless::Rejects,
+    pub(crate) retries: crate::retry::Retries,
 }
 
 /// The connection table: lent by the caller, or (with `alloc`) owned by the endpoint. An owned table has room for
@@ -485,6 +521,13 @@ ep_impl! {
             free,
             live: 0,
             half_open: 0,
+            token_half_open: 0,
+            token_pace_at: 0,
+            token_pace_used: 0,
+            first_used: 0,
+            first_unval: 0,
+            first_head: [NIL; 2],
+            first_tail: [NIL; 2],
             demux: Table::new(seed ^ 0x01),
             by_peer: Table::new(seed ^ 0x02),
             by_route: Table::new(seed ^ 0x0C),
@@ -531,6 +574,7 @@ ep_impl! {
             counters: Counters::default(),
             trace: TraceLog::new(),
             rejects: crate::stateless::Rejects::new(),
+            retries: crate::retry::Retries::new(),
         }
     }
 
@@ -659,6 +703,18 @@ ep_impl! {
             fragments_evicted: self.orphans.counts.evicted,
             fragments_waiting: self.orphans.waiting(),
             owed: self.owed,
+            retries_sent: self.counters.retries_sent,
+            retries_waiting: self.retries.waiting(),
+            retries_dropped: self.counters.retries_dropped,
+            token_admitted: self.counters.token_admitted,
+            token_half_open: self.token_half_open,
+            token_refused: self.counters.token_refused,
+            token_waiting: self.retries.token_waiting(),
+            token_queued: self.counters.token_queued,
+            token_served: self.counters.token_served,
+            token_evicted: self.counters.token_evicted,
+            first_window_bytes: self.first_used,
+            first_window_held: self.counters.first_held,
         }
     }
 
@@ -885,6 +941,12 @@ ep_impl! {
             self.half_open = self.half_open.saturating_sub(1);
             slot.m.half_open = false;
         }
+        if slot.m.token {
+            self.token_half_open = self.token_half_open.saturating_sub(1);
+            slot.m.token = false;
+        }
+        self.first_free(i, now);
+        let Some(slot) = self.slots.get_mut(i) else { return };
         if slot.m.owed {
             self.owed = self.owed.saturating_sub(1);
             slot.m.owed = false;

@@ -208,6 +208,18 @@ impl Port for Stub {
             events_queued: 0,
             backlog_refused: 0,
             owed: 0,
+            retries_sent: 0,
+            retries_waiting: 0,
+            retries_dropped: 0,
+            token_admitted: 0,
+            token_half_open: 0,
+            token_refused: 0,
+            token_waiting: 0,
+            token_queued: 0,
+            token_served: 0,
+            token_evicted: 0,
+            first_window_bytes: 0,
+            first_window_held: 0,
         })
     }
 

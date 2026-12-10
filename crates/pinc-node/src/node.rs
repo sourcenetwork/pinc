@@ -543,6 +543,11 @@ where
         self.bound_timer(now);
     }
 
+    /// Whether the endpoint's ring of retries is full: send what waits before reading more datagrams.
+    pub fn retries_full(&self) -> bool {
+        self.io.ep.retries_full()
+    }
+
     /// When the host should next call [`Node::handle_timeout`]. A deadline that two timer calls in a row did not move
     /// is not answered again before one tick has passed (see [`TimerStats`](crate::TimerStats)).
     pub fn poll_timeout(&self) -> Option<Nanos> {

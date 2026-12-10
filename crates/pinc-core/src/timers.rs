@@ -150,6 +150,7 @@ ep_impl! {
 
     /// As [`settle`](Self::settle); `queue` says whether to put the session on the send queue.
     pub(crate) fn settle_core(&mut self, i: usize, now: u64, queue: bool) {
+        self.first_note(i, now);
         self.drain(i, now);
         // A dial is probing this session's peer and a packet came back (QUIET_PROBE): the dial rides at once
         // instead of waiting out its window. The scan is gated on the mark only a probe sets, so it costs one
@@ -327,6 +328,8 @@ ep_impl! {
                 end = Some(e);
             }
         }
+        // A reservation of the budget of first windows lapses at its time (`first.rs`).
+        note(self.first_deadline(i));
         self.heap.set(i, deadline);
         #[cfg(feature = "trace")]
         if let Some(mut r) = rec {
@@ -342,9 +345,12 @@ ep_impl! {
     }
 
     /// The next time [`handle_timeout`](Self::handle_timeout) must run, or `None` when no session has a timer.
-    /// While the event queue is near full no timer is due: read events with `poll_event` first.
+    /// While the event queue is near full no timer is due: read events with `poll_event` first. A dialer waiting behind
+    /// its token for the pace (`rx.rs`) is a timer too.
     pub fn poll_timeout(&self) -> Option<u64> {
-        self.heap.peek().map(|(t, _)| t).filter(|_| !self.events.stalled())
+        let pace = self.token_pace_next();
+        let t = self.heap.peek().map(|(t, _)| t).map_or(pace, |t| Some(pace.map_or(t, |p| p.min(t))));
+        t.filter(|_| !self.events.stalled())
     }
 
     /// Run every timer that is due at `now`.
@@ -353,11 +359,11 @@ ep_impl! {
         self.orphans.expire(now);
         for _ in 0..K {
             if self.events.stalled() {
-                return;
+                break;
             }
-            let Some((t, i)) = self.heap.peek() else { return };
+            let Some((t, i)) = self.heap.peek() else { break };
             if t > now {
-                return;
+                break;
             }
             self.heap.set(i, None);
             self.run_timer(i, now);
@@ -365,6 +371,8 @@ ep_impl! {
                 self.heap.set(i, deadline_after(now, 1));
             }
         }
+        // A session that ended above may have freed a place under the token bound, and the pace may have room again.
+        self.token_serve(now);
     }
 
     fn run_timer(&mut self, i: usize, now: u64) {

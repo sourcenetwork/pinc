@@ -72,6 +72,7 @@ import Pinc.TransportCidCode
 import Pinc.TraceCid
 import Pinc.TransportCc
 import Pinc.TransportCcThm
+import Pinc.FirstWindows
 import Pinc.TransportFinish
 import Pinc.TraceCc
 import Pinc.TransportPn
@@ -108,6 +109,8 @@ import Pinc.CoreHeld
 import Pinc.CoreHeldThm
 import Pinc.CoreExtIn
 import Pinc.CoreExtInThm
+import Pinc.CoreRetry
+import Pinc.CoreRetryThm
 import Pinc.CoreReach
 import Pinc.CoreReachThm
 import Pinc.TraceOrphan

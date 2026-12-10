@@ -26,7 +26,9 @@ use crate::keys::Prekeys;
 use crate::node::{AnyEp, PEERS, RELAYS};
 
 /// The endpoint configuration `cfg` asks for. An endpoint that serves other nodes, as a hub or in the relay role,
-/// sends no tail repair on its sessions, as a relay host sends none.
+/// sends no tail repair on its sessions, as a relay host sends none. A host that gave its socket's receive buffer turns
+/// the budget of first windows on, sized from it, and sizes the pace of token admissions past the half-open cap from
+/// it too; one that did not leaves the budget off and the pace at its default.
 fn endpoint_config<S, A>(cfg: &CoreConfig<S, A>, seed: u64) -> pinc_core::EndpointConfig {
     let mut ecfg = pinc_core::EndpointConfig::new(seed);
     ecfg.conn.max_gso = cfg.max_gso.max(1);
@@ -34,6 +36,11 @@ fn endpoint_config<S, A>(cfg: &CoreConfig<S, A>, seed: u64) -> pinc_core::Endpoi
     ecfg.conn.send_window = cfg.limits.send_window;
     ecfg.conn.credit = pinc_security::CreditRecord::new(cfg.limits.stream_window, cfg.limits.streams, u16::MAX);
     ecfg.conn.tail_repair = !(cfg.hub || cfg.relaying);
+    if cfg.recv_buffer > 0 {
+        let windows = pinc_core::first_windows_for(cfg.recv_buffer as u64);
+        ecfg.first_windows = windows;
+        ecfg.pace_windows = windows;
+    }
     ecfg
 }
 
@@ -220,6 +227,7 @@ mod tests {
             admit: AllowAll,
             max_gso: 1,
             mtu: 1500,
+            recv_buffer: 0,
             locals: vec!["127.0.0.1:1".parse().unwrap()],
             relays: Vec::new(),
             hub: false,

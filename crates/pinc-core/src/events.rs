@@ -286,6 +286,10 @@ ep_impl! {
                 slot.m.half_open = false;
                 self.half_open = self.half_open.saturating_sub(1);
             }
+            if slot.m.token {
+                slot.m.token = false;
+                self.token_half_open = self.token_half_open.saturating_sub(1);
+            }
         }
         let client = slot.m.client;
         let sub = slot.m.sub;

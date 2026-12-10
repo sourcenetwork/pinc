@@ -12,11 +12,13 @@
 //! names after the send, so each gets a turn and a session whose open has left waits behind the ordinary ones.
 //!
 //! The endpoint's own answers, the rejects it sends to a first message without a session (see `stateless`), go first,
-//! each already charged to the ledger.
+//! each already charged to the ledger. The retries the half-open cap offered (`retry`) leave after them and before any
+//! session's datagram, one per call, through the same gate as a session's.
 //!
 //! Invariants: one call returns one destination and a run of equal-size segments (the last may be shorter); no
 //! datagram leaves without passing the ledger; the buffer never holds more than the configured number of segments;
-//! the kept datagram is the only extra buffer and is sent first on the next call.
+//! the kept datagram and the retry ring are the only extra buffers, and the kept datagram is sent first on the next
+//! call.
 
 use core::net::SocketAddr;
 
@@ -58,8 +60,20 @@ ep_impl! {
             });
             return Some(t);
         }
+        // The dialers waiting behind their token get their new retries as the bound and the pace allow.
+        self.token_serve(now);
+        if self.retries.waiting() > 0
+            && let Some(t) = self.send_retry(now, out)
+        {
+            return Some(t);
+        }
         loop {
             let (q, i) = self.dirty_front()?;
+            // An answer to a first flight that the budget of first windows has no room for waits in its own list.
+            if self.first_hold(i) {
+                self.dirty_pop(q);
+                continue;
+            }
             let Some(slot) = self.slots.get_mut(i).filter(|s| s.m.in_use) else {
                 trace!(self, now, TxGone { slot: i as u64 });
                 self.dirty_pop(q);
@@ -96,6 +110,7 @@ ep_impl! {
             let segments = tx.len.div_ceil(tx.segment_size.max(1));
             self.note_sent(i, now, tx.path);
             self.dirty_rotate(q, now);
+            self.first_sent(i, now);
             self.settle_core(i, now, false);
             let Some((local, remote)) = self.path_addrs(tx.path) else {
                 self.counters.dropped_out += 1;
@@ -112,10 +127,29 @@ ep_impl! {
     }
 
     /// Whether [`poll_transmit`](Self::poll_transmit) has anything to write or to do: a datagram kept from the last
-    /// call, a reject waiting to be sent, or a session that may have something to send. When it says no, a call
-    /// returns `None` and changes nothing.
+    /// call, a reject or a retry waiting to be sent, or a session that may have something to send. When it says no, a
+    /// call returns `None` and changes nothing.
     pub fn transmit_waiting(&self) -> bool {
-        self.stash_meta.is_some() || !self.rejects.is_empty() || self.dirty_front().is_some()
+        self.stash_meta.is_some()
+            || !self.rejects.is_empty()
+            || self.retries.waiting() > 0
+            || self.token_ready()
+            || self.dirty_front().is_some()
+    }
+
+    /// Write the oldest waiting retry that the ledger lets leave into `out`; a retry the ledger holds back leaves the
+    /// ring all the same (the dialer resends on its own timer). Out of line and cold, as `send_reject`: the transmit
+    /// poll of an established session tests the ring and calls this only when a retry waits.
+    #[cold]
+    #[inline(never)]
+    fn send_retry(&mut self, now: u64, out: &mut [u8]) -> Option<Transmit> {
+        while let Some((local, remote, len)) = self.retries.pop(out) {
+            if self.gate(now, remote, len, 1) {
+                self.counters.retries_sent += 1;
+                return Some(Transmit { local, remote, len, segment_size: len });
+            }
+        }
+        None
     }
 
     /// The remote of `path` as a trace number, `u64::MAX - 1` when the path has no address (cargo feature `trace`).
@@ -217,6 +251,10 @@ ep_impl! {
         let mut segments = first.len.div_ceil(seg.max(1));
         while segments < limit && first.len == seg * segments && out.len() > first.len {
             let Some((q, j)) = self.dirty_front() else { return };
+            if self.first_hold(j) {
+                self.dirty_pop(q);
+                continue;
+            }
             let Some(slot) = self.slots.get_mut(j).filter(|s| s.m.in_use) else {
                 trace!(self, now, TxGone { slot: j as u64 });
                 self.dirty_pop(q);
@@ -259,6 +297,7 @@ ep_impl! {
             let more = tx.len.div_ceil(tx.segment_size.max(1));
             self.note_sent(j, now, tx.path);
             self.dirty_rotate(q, now);
+            self.first_sent(j, now);
             self.settle_core(j, now, false);
             let same_dest = self.path_addrs(tx.path) == Some((first.local, first.remote));
             // A run of segments of the first's size, or one shorter datagram that ends the run, may join.

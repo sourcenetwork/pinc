@@ -307,6 +307,8 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `FinishResend_fixed` | FIRES 6 -> 5 |
 | `FinishResend_nocap` | FIRES 6 -> 5 |
 | `FinishResend_pto` | FIRES 6 -> 5 |
+| `FirstWindows` | SESS {1, 2, 3, 4} -> {1, 2, 3} |
+| `FirstWindows_one` | SESS {1, 2, 3, 4} -> {1, 2, 3} |
 | `Frame` | the frames: Frames (545) -> FramesQuick (177), the 130-byte payload in 7 frames instead of 81 |
 | `FramePack` | Normal -> NormalQuick (41472 -> 544 normal cases: every source together, every switch apart), Other -> OtherQuick (rooms {24, 40, 64} -> {24, 64}, ACKs 3 -> 2, streams 4 -> 3) |
 | `FramePack_built` | MAXRANGES 3 -> 2 |
@@ -332,17 +334,24 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `HalfOpen_late` | TMAX 3 -> 2 |
 | `HalfOpen_le` | TMAX 4 -> 3 |
 | `HalfOpen_le_held` | LENS {0, 1, 2, 3} -> {0, 3} |
+| `HalfOpen_nopace` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} |
 | `HalfOpen_noroom` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {3} |
 | `HalfOpen_owedest` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {3} |
+| `HalfOpen_pace` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} (a forged token and a short flight never reach the queue or the pace: HalfOpen_retry checks them) |
 | `HalfOpen_reach` | TMAX 4 -> 3 |
 | `HalfOpen_rej` | TMAX 4 -> 3 |
 | `HalfOpen_rejfill` | TMAX 4 -> 0, LENS {0, 1, 2, 3} -> {3} |
+| `HalfOpen_retry` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {0, 3} (no session reaches its end by the clock: that end is met by the deep config) |
+| `HalfOpen_retryroom` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {0, 3} (no session reaches its end by the clock: that end is met by the deep config) |
 | `HalfOpen_room` | TMAX 3 -> 1, LENS {0, 1, 2, 3} -> {3} (no session reaches its end by the clock: that end is met by the deep config, TMAX 3) |
 | `HalfOpen_room2` | TMAX 3 -> 0, LENS {0, 1, 2, 3} -> {3} (no session reaches its end by the clock: that end is met by the deep config, TMAX 3; a timer call still frees a connection that ended) |
 | `HalfOpen_roomreach` | LENS {0, 1, 2, 3} -> {0, 3} |
 | `HalfOpen_strict` | TMAX 4 -> 3 |
 | `HalfOpen_sub` | TMAX 2 -> 0, LENS {0, 1, 2, 3} -> {3} |
 | `HalfOpen_supersede` | TMAX 4 -> 3 |
+| `HalfOpen_tokroom` | TMAX 1 -> 0 (no session reaches its end by the clock: the ends of sessions behind tokens are met by HalfOpen_retry and HalfOpen_retryroom) |
+| `HalfOpen_tw` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} (a forged token and a short flight never reach the queue: HalfOpen_retry checks them) |
+| `HalfOpen_twnoserve` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} |
 | `Handshake` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (HandshakeQuickBound) |
 | `HandshakeConfirm` | MaxT 10 -> 9 |
 | `HandshakeConfirm_nobound` | MaxT 10 -> 9 |

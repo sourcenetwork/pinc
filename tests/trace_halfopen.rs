@@ -131,6 +131,10 @@ fn the_half_open_cap_matches_the_models() {
         seen.second_holder > 0,
         "no first message got a session beside a damaged one"
     );
+    assert!(
+        seen.token_admitted > 0 && seen.token_refused > 0,
+        "no session was admitted behind a token, or no token was refused past the token bound"
+    );
     if let Ok(dir) = std::env::var("PINC_TRACE_DIR") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(std::path::Path::new(&dir).join("halfopen.ndjson"), &ms).unwrap();
