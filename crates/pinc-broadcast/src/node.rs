@@ -255,6 +255,29 @@ impl Topic {
         }
     }
 
+    /// Nothing is owed for the topic: the node does not subscribe or wait to, the topic has no subscriber, publisher,
+    /// recipient or place to serve, no list version was told, no log, forgotten span or repair outstanding, no
+    /// hint, and every id it saw has expired, so a late copy finds
+    /// no dedupe entry to miss. The hub's list the fallback sends to, the node's own pending publishes and its held
+    /// messages are checked by [`Topics::releasable`].
+    fn idle(&self) -> bool {
+        !self.sub
+            && !self.refused
+            && self.wait_at.is_none()
+            && self.subs.is_empty()
+            && self.rsubs.is_empty()
+            && self.pubs.is_empty()
+            && self.hints.is_empty()
+            && self.told.is_empty()
+            && self.told_seq == 0
+            && self.stale.is_empty()
+            && self.log.as_ref().is_none_or(|l| l.len() == 0)
+            && self.behind.is_empty()
+            && self.forgot.is_none()
+            && self.seen.len() == 0
+            && self.requested.is_empty()
+    }
+
     /// The wait for room at the hub is over: the hub took the subscription, or this node asks anew.
     pub(crate) fn end_wait(&mut self) {
         self.wait_at = None;
@@ -594,11 +617,35 @@ impl Topics {
         self.hubs.iter().any(|x| h.hub_up(x))
     }
 
-    /// The state of `topic`, created if the table has room.
+    /// Whether the entry of `topic` may be dropped: it is idle, the fallback knows no subscriber but this node, no
+    /// publish waits for it and no message is held for it.
+    fn releasable(&self, topic: &[u8], st: &Topic) -> bool {
+        st.idle()
+            && st.peers.iter().all(|p| *p == self.me)
+            && !self.pending.iter().any(|p| p.data.get(..p.tlen) == Some(topic))
+            && !self
+                .held
+                .iter()
+                .any(|e| Self::unpack(&e.data).is_some_and(|(t, _)| t == topic))
+    }
+
+    /// Drop every entry nothing is owed for (see [`Topic::idle`]).
+    pub(crate) fn release_idle(&mut self) {
+        let mut topics = core::mem::take(&mut self.topics);
+        topics.retain(|k, st| !self.releasable(k, st));
+        self.topics = topics;
+    }
+
+    /// The state of `topic`, created if the table has room. A full table first drops one entry nothing is owed for.
     pub(crate) fn topic(&mut self, topic: &[u8]) -> Option<&mut Topic> {
         if !self.topics.contains_key(topic) {
             if self.topics.len() >= self.limits.max_topics {
-                return None;
+                let idle = self
+                    .topics
+                    .iter()
+                    .find(|(k, st)| self.releasable(k, st))
+                    .map(|(k, _)| k.clone());
+                self.topics.remove(&idle?);
             }
             self.topics.insert(topic.to_vec(), Topic::new(self.id_key));
         }

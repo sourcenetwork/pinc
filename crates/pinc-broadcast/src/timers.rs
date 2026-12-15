@@ -67,7 +67,7 @@ impl Topics {
     }
 
     /// Expire the dedupe sets and the logs; a message leaving a log stays in the dedupe set, so a late copy is not
-    /// delivered again.
+    /// delivered again. Then drop the topics nothing is owed for any more.
     fn sweep(&mut self, now: Nanos) {
         for st in self.topics.values_mut() {
             st.seen.expire(now);
@@ -76,5 +76,6 @@ impl Topics {
                 log.expire(now, |old, p| seen.keep(old, p, now));
             }
         }
+        self.release_idle();
     }
 }
