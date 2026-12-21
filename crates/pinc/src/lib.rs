@@ -132,7 +132,7 @@ pub use error::{Error, ErrorKind, Result};
 pub use event::{Event, MessageId};
 pub use host::{BatchHost, Host, Hosted, Io, IoHost};
 pub use keys::Identity;
-pub use mem::{Limits, MAX_CONNECTIONS, MAX_PROTOCOLS, RING, STREAMS};
+pub use mem::{Limits, MAX_CONNECTIONS, MAX_PROTOCOLS, RING, SENT_PACKETS, STREAMS};
 pub use node::CAPACITIES;
 pub use pinc_broadcast::{ReachStats, Reject, RejectStats};
 pub use pinc_core::NodeStats;
