@@ -80,7 +80,7 @@ impl<const N: usize> Recovery<N> {
                 break;
             }
             i += 1;
-            if slot.state != State::InFlight {
+            if slot.state() != State::InFlight {
                 continue;
             }
             let sent = slot.sent;
@@ -155,11 +155,11 @@ impl<const N: usize> Recovery<N> {
         s: &mut Summary,
         on_event: &mut F,
     ) -> Option<u64> {
-        let slot = self.ring.get_mut(idx)?;
-        let sent = slot.sent;
+        let sent = self.ring.get(idx)?.sent;
         let counts = !sent.is_repair && !sent.is_mtu_probe;
         let ghost = counts && sent.frames.iter().any(is_ghost_data);
-        slot.state = if ghost { State::Lost(now) } else { State::Done };
+        self.ring
+            .set_state(idx, if ghost { State::Lost(now) } else { State::Done });
         let size = u64::from(sent.size);
         s.lost_packets += 1;
         s.lost_bytes += size;

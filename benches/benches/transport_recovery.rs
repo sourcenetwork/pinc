@@ -73,6 +73,31 @@ fn bench_ack(c: &mut Criterion) {
     g.bench_function("ack_100_packets_3_gaps", |b| {
         b.iter_custom(|iters| timed_acks(iters, 100, &[80..=99, 50..=77, 20..=47, 0..=17]));
     });
+    // A connection that loses nothing, with a window of 4,096 packets in flight: one packet sent and the oldest
+    // acknowledged, in turn. The ring holds no ghost, so the acknowledgement must not read the ring to learn so.
+    g.bench_function("ack_oldest_of_4096_in_flight_no_loss", |b| {
+        b.iter_custom(|iters| {
+            const WINDOW: u64 = 4096;
+            let mut rec = Box::new(Recovery::<8192>::new(1200));
+            let at = |pn: u64| pn * 100_000;
+            for pn in 0..WINDOW {
+                let mut p = packet(pn);
+                p.time = at(pn);
+                rec.on_packet_sent(p).unwrap();
+            }
+            let mut total = Duration::ZERO;
+            for pn in WINDOW..WINDOW + iters {
+                let mut p = packet(pn);
+                p.time = at(pn);
+                rec.on_packet_sent(p).unwrap();
+                let start = Instant::now();
+                rec.on_ack_received(black_box(at(pn)), std::iter::once(pn - WINDOW..=pn - WINDOW), |_| {})
+                    .unwrap();
+                total += start.elapsed();
+            }
+            total
+        });
+    });
     g.bench_function("on_packet_sent", |b| {
         b.iter_custom(|iters| {
             let mut rec = Box::new(Rec::new(1200));
