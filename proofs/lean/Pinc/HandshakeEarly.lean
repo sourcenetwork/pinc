@@ -29,7 +29,7 @@ def tsess : Term → Option (Nat × Nat)
   | th3 t _ => tsess t
   | th2 t _ _ => tsess t
   | th1 _ (cid 2 n k) _ _ _ => some (n, k)
-  | thR _ _ (cid 2 n k) _ _ => some (n, k)
+  | thR _ _ (cid 2 n k) _ _ _ => some (n, k)
   | _ => none
 
 /-- The session a resumption secret belongs to. -/

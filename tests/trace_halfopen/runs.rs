@@ -2,7 +2,7 @@
 //! lifetime) and the small one (a full slot table, no protocol, a stalled queue, a clock that steps back).
 
 use pinc_core::{Command, CommandError, MAX_DATAGRAM, MAX_TOKEN_HALF_OPEN, Role};
-use pinc_security::message::{FULL_INITIAL_MIN, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
+use pinc_security::message::{FULL_INITIAL_MIN, SHORT_INITIAL_MIN};
 use pinc_tests::*;
 
 use crate::common::{BK, HOLD, MAX, SK, craft, floor, is_retry, kind_of, source};
@@ -26,9 +26,9 @@ pub fn big_run(run: u32, seed: u64) -> (String, String, Seen) {
         (2, SHORT_INITIAL_MIN - 1),
         (2, SHORT_INITIAL_MIN),
         (2, SHORT_INITIAL_MIN + 1),
-        (6, RESUME_HELLO_MIN - 1),
-        (6, RESUME_HELLO_MIN),
-        (6, 300),
+        (6, FULL_INITIAL_MIN - 1),
+        (6, FULL_INITIAL_MIN),
+        (6, 1300),
         (3, 1300),
         (4, 1300),
         (5, 1300),

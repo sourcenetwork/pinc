@@ -179,11 +179,15 @@ TkIns(tk, t) ==
          IF i > 0 THEN Del(tk, i) \o <<t>>
          ELSE IF Len(tk) = CT THEN Tail(tk) \o <<t>> ELSE tk \o <<t>>
 
+\* the time of a restore by a host whose clock starts over at a restart (`None`): no ticket is taken
+NoClock == -1
+Unexpired(e, now) == now # NoClock /\ Ge(e.expiry, BEr(now, 8))
+
 RECURSIVE ApTk(_, _, _)
 ApTk(tk, es, now) ==
     IF es = <<>> THEN [tk |-> tk, n |-> 0]
     ELSE LET e == Head(es)
-             live == Ge(e.expiry, BEr(now, 8))
+             live == Unexpired(e, now)
              r == ApTk(IF live THEN TkIns(tk, e) ELSE tk, Tail(es), now)
          IN [tk |-> r.tk, n |-> r.n + (IF live THEN 1 ELSE 0)]
 

@@ -25,10 +25,12 @@
 (*    for j < 64, k * 10^6 - 1, k * 10^6, k * 10^6 + 1, u64::MAX) at 64    *)
 (*    bits: MsOK (ms * 10^6 <= ns < (ms + 1) * 10^6, the truncation of a   *)
 (*    Duration's `as_millis`).                                             *)
-(*  - "drive": every start s and every x of the word, as the platform's    *)
+(*  - "drive": every start s, every wall clock w of Walls (unknown, below, *)
+(*    at and past T0, the largest), F = max(w, T0) the endpoint's first    *)
+(*    time, and every x of the word, as the platform's                     *)
 (*    time p for `now` and as the deadline at for `instant`: NowOK (now is *)
-(*    min(T0 + max(p - s, 0), MAX): never below T0, never wraps), InstOK   *)
-(*    (instant(at) is min(s + max(at - T0, 0), MAX): never before the      *)
+(*    min(F + max(p - s, 0), MAX): never below F, never wraps), InstOK     *)
+(*    (instant(at) is min(s + max(at - F, 0), MAX) : never before the      *)
 (*    start, never wraps), AgreeOK (`now` and `instant` agree on the       *)
 (*    offset: instant(now at p) = p and now at instant(at) = at whenever   *)
 (*    nothing saturates), WakeDue (a sleep to instant(at) that ends finds  *)
@@ -51,7 +53,7 @@
 (* ClockSpec, the platform's clock over time from every start: each step  *)
 (* the clock moves forward (or, with BACK, anywhere) and `now` is read:    *)
 (* NowExact (now is the formula above at every step: the endpoint's clock  *)
-(* goes back with a platform clock that goes back, down to T0 and never    *)
+(* goes back with a platform clock that goes back, down to F and never     *)
 (* below, and never wraps), NowMono (now does not go back when the clock   *)
 (* did not). PlatformTime_back is a witness: with a clock that steps back, *)
 (* now steps back (NowNotBack fails).                                      *)
@@ -69,6 +71,8 @@ MaxN == 2 ^ BITS - 1
 Mn(a, b) == IF a < b THEN a ELSE b
 Mx(a, b) == IF a < b THEN b ELSE a
 Words == {Wd(k) : k \in 0..MaxN}
+\* the wall clocks an endpoint is built at: unknown, next to T0, at it, past it, the largest
+Walls == {0, T0N - 1, T0N, T0N + 1, T0N + 4, MaxN} \cap (0..MaxN)
 
 \* the instants of std's Instant at the scaled range: [s |-> seconds word, n |-> nanoseconds]
 IMS == Wd(IMSN)
@@ -99,7 +103,7 @@ MsCases == Pow2 \cup {O!Sub(w, O!One) : w \in Pow2} \cup {O!Add(w, O!One) : w \i
 Cases == {[k |-> "uadd", t |-> t, x |-> n] : t \in 0..MaxN, n \in 0..(2 * MaxN + 1)}
          \cup {[k |-> "usince", t |-> t, x |-> e] : t \in 0..MaxN, e \in 0..MaxN}
          \cup {[k |-> "ms", w |-> w] : w \in MsCases}
-         \cup {[k |-> "drive", t |-> s, x |-> x] : s \in 0..MaxN, x \in 0..MaxN}
+         \cup {[k |-> "drive", t |-> s, w |-> w, x |-> x] : s \in 0..MaxN, w \in Walls, x \in 0..MaxN}
          \cup {[k |-> "iadd", i |-> t, d |-> d] : t \in Instants, d \in Durs}
 
 VARIABLES cs, st, pc, pq
@@ -117,17 +121,24 @@ USinceOK == cs.k = "usince" =>
     /\ (cs.t + cs.x <= MaxN => V(O!USince(O!UAdd(Wd(cs.t), Wd(cs.x)), Wd(cs.t))) = cs.x)
 MsOK == cs.k = "ms" =>
     LET m == O!NsToMs(cs.w) IN O!Le(O!Mega(m), cs.w) /\ O!Lt(cs.w, O!Mega(O!Add(m, O!One)))
+\* the first time of the endpoint of this case
+FN == Mx(cs.w, T0N)
 NowOK == cs.k = "drive" =>
-    LET r == O!NowAt(Wd(cs.x), Wd(cs.t)) IN O!InW(r) /\ V(r) = Mn(T0N + Mx(cs.x - cs.t, 0), MaxN) /\ V(r) >= T0N
+    LET r == O!NowAt(Wd(cs.x), Wd(cs.t), Wd(cs.w)) IN O!InW(r) /\ V(r) = Mn(FN + Mx(cs.x - cs.t, 0), MaxN) /\ V(r) >= FN
 InstOK == cs.k = "drive" =>
-    LET r == O!InstAt(Wd(cs.x), Wd(cs.t)) IN O!InW(r) /\ V(r) = Mn(cs.t + Mx(cs.x - T0N, 0), MaxN) /\ V(r) >= cs.t
+    LET r == O!InstAt(Wd(cs.x), Wd(cs.t), Wd(cs.w))
+    IN O!InW(r) /\ V(r) = Mn(cs.t + Mx(cs.x - FN, 0), MaxN) /\ V(r) >= cs.t
 AgreeOK == cs.k = "drive" =>
-    /\ (cs.x >= cs.t /\ T0N + (cs.x - cs.t) <= MaxN) => O!InstAt(O!NowAt(Wd(cs.x), Wd(cs.t)), Wd(cs.t)) = Wd(cs.x)
-    /\ (cs.x >= T0N /\ cs.t + (cs.x - T0N) <= MaxN) => O!NowAt(O!InstAt(Wd(cs.x), Wd(cs.t)), Wd(cs.t)) = Wd(cs.x)
+    /\ (cs.x >= cs.t /\ FN + (cs.x - cs.t) <= MaxN) =>
+           O!InstAt(O!NowAt(Wd(cs.x), Wd(cs.t), Wd(cs.w)), Wd(cs.t), Wd(cs.w)) = Wd(cs.x)
+    /\ (cs.x >= FN /\ cs.t + (cs.x - FN) <= MaxN) =>
+           O!NowAt(O!InstAt(Wd(cs.x), Wd(cs.t), Wd(cs.w)), Wd(cs.t), Wd(cs.w)) = Wd(cs.x)
 WakeDue == cs.k = "drive" =>
-    (cs.t + Mx(cs.x - T0N, 0) <= MaxN => V(O!NowAt(O!InstAt(Wd(cs.x), Wd(cs.t)), Wd(cs.t))) >= cs.x)
+    (cs.t + Mx(cs.x - FN, 0) <= MaxN =>
+        V(O!NowAt(O!InstAt(Wd(cs.x), Wd(cs.t), Wd(cs.w)), Wd(cs.t), Wd(cs.w))) >= cs.x)
 \* the same without the guard: a witness (PlatformTime_wdue), violated when instant(at) saturates
-WakeDueAll == cs.k = "drive" => V(O!NowAt(O!InstAt(Wd(cs.x), Wd(cs.t)), Wd(cs.t))) >= cs.x
+WakeDueAll == cs.k = "drive" =>
+        V(O!NowAt(O!InstAt(Wd(cs.x), Wd(cs.t), Wd(cs.w)), Wd(cs.t), Wd(cs.w))) >= cs.x
 
 \* every step the loop can try lies in 0..d, so checking the Durations up to d covers them
 FitIsLat == cs.k = "iadd" =>
@@ -142,14 +153,14 @@ InstantLatest == cs.k = "iadd" =>
     O!InstantAdd(LatestD(cs.i), cs.d).got = O!MinD(cs.d, LatestD(cs.i))
 
 \* the clock machine: st the instant the endpoint was built at, pc the platform's clock now, pq before the last read
-CInit == cs = [k |-> "clock"] /\ st \in Words /\ pc = st /\ pq = st
+CInit == cs \in {[k |-> "clock", w |-> w] : w \in Walls} /\ st \in Words /\ pc = st /\ pq = st
 CNext == \E q \in Words :
            /\ BACK \/ O!Le(pc, q)
            /\ pc' = q /\ pq' = pc /\ UNCHANGED <<cs, st>>
 ClockSpec == CInit /\ [][CNext]_vars
 
-NowExact == LET r == O!NowAt(pc, st) IN O!InW(r) /\ V(r) = Mn(T0N + Mx(V(pc) - V(st), 0), MaxN) /\ V(r) >= T0N
-NowMono == O!Le(pq, pc) => O!Le(O!NowAt(pq, st), O!NowAt(pc, st))
+NowExact == LET r == O!NowAt(pc, st, Wd(cs.w)) IN O!InW(r) /\ V(r) = Mn(FN + Mx(V(pc) - V(st), 0), MaxN) /\ V(r) >= FN
+NowMono == O!Le(pq, pc) => O!Le(O!NowAt(pq, st, Wd(cs.w)), O!NowAt(pc, st, Wd(cs.w)))
 \* a witness with BACK (PlatformTime_back): the endpoint's clock goes back
-NowNotBack == O!Le(O!NowAt(pq, st), O!NowAt(pc, st))
+NowNotBack == O!Le(O!NowAt(pq, st, Wd(cs.w)), O!NowAt(pc, st, Wd(cs.w)))
 =============================================================================

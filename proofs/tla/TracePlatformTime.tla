@@ -11,7 +11,8 @@
 (* feature `trace`, so with `std`) runs the real code on the u64 boundary  *)
 (* values and seeded random ones, and real endpoints built on a platform   *)
 (* whose u64 clock the test sets (starting at 0, near u64::MAX, and        *)
-(* stepping back), reading `now` and `instant` through the probes          *)
+(* stepping back) and whose wall clock is unknown, near T0 or past it (w), *)
+(* reading `now` and `instant` through the probes          *)
 (* Endpoint::trace_now and Endpoint::trace_instant. A u64 is written as    *)
 (* four 16-bit limbs and a Duration's `as_nanos()` (a u128) as eight (TLC  *)
 (* integers are 32 bits wide). Every event must equal the operator's       *)
@@ -53,8 +54,8 @@ EvOK(ev) ==
     CASE ev.op = "uadd" -> O!UAdd(W4(ev.a), W8(ev.d)) = W4(ev.r)
       [] ev.op = "usince" -> O!USince(W4(ev.a), W4(ev.e)) = W8(ev.r)
       [] ev.op = "ms" -> O!NsToMs(W4(ev.a)) = W4(ev.r)
-      [] ev.op = "now" -> O!NowAt(W4(ev.a), W4(ev.st)) = W4(ev.r)
-      [] ev.op = "inst" -> O!InstAt(W4(ev.a), W4(ev.st)) = W4(ev.r)
+      [] ev.op = "now" -> O!NowAt(W4(ev.a), W4(ev.st), W4(ev.w)) = W4(ev.r)
+      [] ev.op = "inst" -> O!InstAt(W4(ev.a), W4(ev.st), W4(ev.w)) = W4(ev.r)
       [] ev.op = "iadd" -> IAddEv(ev)
       [] OTHER -> FALSE
 

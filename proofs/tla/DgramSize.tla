@@ -59,7 +59,7 @@ MinRoom == 24
 PathSizes == {MinMtu, ProbeMtu, 8952}
 \* The interface MTUs the host reports (IP and UDP headers included), below and above the first probe size.
 Ifaces == {MinMtu, 1280, 1420, 1500, 9000}
-\* The first flight with its framing (whole_len + FLIGHT_OVERHEAD): none, a resumed Hello, flights around the room of
+\* The first flight with its framing (whole_len + FLIGHT_OVERHEAD): none, a small one, flights around the room of
 \* a 1280-byte interface, the largest that goes whole, one byte above it.
 Flights == {0, 149, 1269, 1388, ProbeMtu, ProbeMtu + 1}
 \* The caller's buffer: below a datagram, around the sizes that matter, a GSO buffer.
@@ -68,7 +68,7 @@ Outs == {MinRoom - 1, MinRoom, MinMtu, 1300, ProbeMtu, 9216, 65536}
 Amps == {0, MinRoom, 1250, 4000, 1000000}
 \* The probe size probe_size returns, 0 for none: a probe is above the path's size and fits the buffer.
 Probes == {0, ProbeMtu, 8952}
-\* The handshake bytes write_handshake would write: none, a short Reply, a resumed Hello, flights around the sizes.
+\* The handshake bytes write_handshake would write: none, two small messages, flights around the sizes.
 HsWants == {0, 112, 149, 1188, 1269, 1388, ProbeMtu}
 \* The bytes the application packet would take: none, tiny, around the room behind a short fragment, a lot.
 AppWants == {0, 1, 30, 1088, 1303, 9000}

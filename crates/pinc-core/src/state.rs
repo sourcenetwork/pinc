@@ -104,11 +104,13 @@ ep_impl! {
     }
 
     /// Load state written by [`export_state`](Self::export_state), after the host unsealed it. Tickets that expired by
-    /// `now` are skipped. Nothing is loaded if the bytes are not exactly one well-formed state.
+    /// `now` are skipped, so `now` is read from a clock that counted on since the export: with one that starts over at a
+    /// restart, tickets would outlive their lifetime. A host without such a clock gives `None`, which restores the rest
+    /// and no ticket. Nothing is loaded if the bytes are not exactly one well-formed state.
     ///
     /// # Errors
     /// [`StateError::Malformed`].
-    pub fn restore_state(&mut self, now: u64, bytes: &[u8]) -> Result<Restored, StateError> {
+    pub fn restore_state(&mut self, now: Option<u64>, bytes: &[u8]) -> Result<Restored, StateError> {
         let mut r = Reader::new(bytes);
         if r.read_u8()? != STATE_VERSION {
             return Err(StateError::Malformed);
@@ -133,7 +135,10 @@ ep_impl! {
             node_of(&mut e)?;
             e.read_array::<32>()?;
         }
-        let stored = self.tickets.restore(tickets, now)?;
+        let stored = match now {
+            Some(now) => self.tickets.restore(tickets, now)?,
+            None => pinc_security::ClientTickets::<CT>::check(tickets).map(|_| 0)?,
+        };
         let mut k = Reader::new(krtt);
         let mut peers = 0;
         for _ in 0..nk {

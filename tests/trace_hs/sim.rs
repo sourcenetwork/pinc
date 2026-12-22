@@ -27,8 +27,8 @@ pub const CK: usize = 2;
 /// The byte lengths the model takes as constants (`LF`, `LS`, `LH` and `LR` of the model); asserted on every message.
 pub const LF: usize = 1258;
 pub const LS: usize = 106;
-pub const LH: usize = 122;
-pub const LR: usize = 101;
+pub const LH: usize = 1306;
+pub const LR: usize = 1189;
 const NS: u64 = 1_000_000_000;
 
 /// Dense ids for byte strings, one id per (kind, bytes).
@@ -309,12 +309,14 @@ impl<'a> Sim<'a> {
             MessageType::ResumeHello => {
                 let m = ResumeHello::parse(bytes).unwrap();
                 e = self.ids.id(K_E, &m.e);
+                pk = self.ids.id(K_PK, m.ek);
                 tid = self.ids.id(K_TID, &m.tid);
                 assert_eq!(bytes.len(), LH);
             }
             MessageType::ResumeReply => {
                 let m = ResumeReply::parse(bytes).unwrap();
                 e = self.ids.id(K_E, &m.e);
+                ct = self.ids.id(K_PK, m.ct);
                 tids = m.tickets.entries().iter().map(|t| self.ids.id(K_TID, &t.tid)).collect();
                 assert_eq!(bytes.len(), LR, "a resume Reply of the traces carries one ticket");
             }
@@ -564,6 +566,7 @@ impl<'a> Sim<'a> {
                 prekey: &prekey,
                 peer_has_prekey: short,
                 ticket,
+                ticket_lifetime_s: 86_400,
                 early_data: self.i_early,
                 credit: *credit,
             },

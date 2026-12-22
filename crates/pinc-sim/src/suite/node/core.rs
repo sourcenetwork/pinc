@@ -394,7 +394,7 @@ impl Core {
         }
         let mut restored = false;
         if !stateless && !persisted.is_empty() {
-            match ep.restore_state(self.local, persisted) {
+            match ep.restore_state(Some(self.local), persisted) {
                 Ok(_) => {
                     restored = true;
                     self.persisted = persisted.to_vec();

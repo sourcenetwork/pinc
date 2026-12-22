@@ -411,6 +411,7 @@ conn_impl! {
             peer_credit: parent.peer_credit,
             local_credit: self.local_credit,
             remembered_credit: CreditRecord::NONE,
+            resume_until: parent.resume_until,
             cid_secret: sub_session_secret(&parent.cid_secret, a, cc.as_bytes(), cs.as_bytes()),
         };
         self.hs.on_event(&mut self.pool, &SecEvent::Established(est.clone()));

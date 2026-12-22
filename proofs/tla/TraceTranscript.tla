@@ -76,8 +76,9 @@ FullF == InitialF \o <<Cid("r_scid"), Fx("aead", 1), Fx("r_e", 32), Fx("ct", 108
                        Fx("id_alg", 1), IdKey, Fx("r_credit", 6), Sig, Fx("id_alg", 1), IdKey, Sig>>
 (* hello_transcript, absorb_resume_reply and the tickets of the confirmation; the label is 29 bytes *)
 ResumeF == <<Fx("label", 29), Fx("version", 1), Alpn("alpn"), Cid("dcid"), Cid("scid"), Fx("aead", 1),
-             Fx("tid", 16), Fx("e", 32), Fx("credit", 6),
-             Fx("binder", 32), Cid("r_scid"), Fx("r_e", 32), Fx("r_credit", 6), Vr("tickets", 0, 81)>>
+             Fx("tid", 16), Fx("e", 32), Fx("ek", 1184), Fx("credit", 6),
+             Fx("binder", 32), Cid("r_scid"), Fx("r_e", 32), Fx("ct", 1088), Fx("r_credit", 6),
+             Vr("tickets", 0, 81)>>
 
 Specs ==   (HsL :> FullF)
        @@ (ResumeL :> ResumeF)

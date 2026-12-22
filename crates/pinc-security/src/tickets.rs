@@ -12,7 +12,14 @@
 //! its tickets or serialize, so it can be neither persisted nor exported (a store restored from an old snapshot
 //! would allow replay; after a restart a client simply falls back to a full handshake). Only a [`ClientTickets`]
 //! store exports, and its export is a secret the caller must seal before it is persisted. Expiry is in the
-//! caller's nanoseconds.
+//! caller's nanoseconds, in an export too: whoever restores one must read a clock that counted on meanwhile, or the
+//! tickets live longer than the session that gave them allows.
+//!
+//! A chain of resumptions ends. Every ticket of a session expires at the latest when the session stops being resumable
+//! ([`Established::resume_until`]): one ticket lifetime after a full handshake, and for a resumed session when the
+//! ticket it was opened with does. So however often two nodes redial, and whichever of them does, they run a full
+//! handshake, with its signatures and the long-term keys, at least once per ticket lifetime. Each side holds the other
+//! to its own lifetime, by its own clock.
 // vertexia: linear scans over N slots, a hash index if the server store grows far beyond its 4000 default.
 
 use pinc_crypto::{Aead, IdentityAlg, NodeId, Provider, Secret};
@@ -30,7 +37,8 @@ pub const TID_LEN: usize = 16;
 pub const MAX_BATCH: usize = 4;
 /// The most draws [`ServerTickets::issue_batch`] makes to find an unused ticket id.
 pub const ID_ATTEMPTS: usize = 8;
-/// The default lifetime of a ticket: 24 hours.
+/// The default lifetime of a ticket, and so the longest time between two full handshakes of a pair that keeps
+/// resuming: 24 hours.
 pub const DEFAULT_TICKET_LIFETIME_S: u32 = 86_400;
 /// The default capacity of a [`ServerTickets`] store.
 pub const DEFAULT_SERVER_TICKETS: usize = 4000;
@@ -43,8 +51,9 @@ pub const MAX_EXPORT_ENTRY_LEN: usize = 1 + 32 + 1 + MAX_ALPN_LEN + TID_LEN + 32
 
 const NS_PER_S: u64 = 1_000_000_000;
 
-fn expiry(now: u64, lifetime_s: u32) -> u64 {
-    now.saturating_add(u64::from(lifetime_s).saturating_mul(NS_PER_S))
+/// The time `lifetime_s` seconds after `now`: until when a session of a full handshake done at `now` may be resumed.
+pub(crate) const fn resume_until(now: u64, lifetime_s: u32) -> u64 {
+    now.saturating_add((lifetime_s as u64).saturating_mul(NS_PER_S))
 }
 
 /// One issued ticket as it travels: the id and how long it is valid.
@@ -267,9 +276,10 @@ impl<const N: usize> ServerTickets<N> {
         N
     }
 
-    /// Issue `count` (at most [`MAX_BATCH`]) fresh single-use tickets for `session` and store them. The batch is
-    /// sent to the peer inside the session's protected channel; it holds fewer tickets than asked (none, if `N` is
-    /// 0) when the store has no room.
+    /// Issue `count` (at most [`MAX_BATCH`]) fresh single-use tickets for `session` and store them. They live as long
+    /// as the session may be resumed ([`Established::resume_until`]); with less than a second of that left there is no
+    /// ticket to give, and the next dial is a full handshake. The batch is sent to the peer inside the session's
+    /// protected channel; it holds fewer tickets than asked (none, if `N` is 0) when the store has no room.
     ///
     /// # Errors
     /// [`Failure::Randomness`] if the generator refuses; [`Failure::TicketId`] if no id different from every stored one
@@ -279,9 +289,13 @@ impl<const N: usize> ServerTickets<N> {
         env: &mut Env<'_, P>,
         session: &Established,
         count: usize,
-        lifetime_s: u32,
     ) -> Result<TicketBatch, Failure> {
         let mut batch = TicketBatch::new();
+        let left = session.resume_until.saturating_sub(env.now) / NS_PER_S;
+        let lifetime_s = u32::try_from(left).unwrap_or(u32::MAX);
+        if lifetime_s == 0 {
+            return Ok(batch);
+        }
         for _ in 0..count.min(MAX_BATCH) {
             let tid = self.fresh_id(env)?;
             self.clock = self.clock.wrapping_add(1);
@@ -292,7 +306,7 @@ impl<const N: usize> ServerTickets<N> {
                 peer: session.peer,
                 alpn: session.alpn,
                 aead: session.traffic.aead,
-                expiry: expiry(env.now, lifetime_s),
+                expiry: session.resume_until,
                 stamp: self.clock,
             };
             let at = victim(&self.slots, env.now, |s| s.expiry, |s| s.stamp);
@@ -400,9 +414,15 @@ impl<const N: usize> ClientTickets<N> {
     }
 
     /// Store the tickets of `batch`, which the peer of `session` issued at time `now`. Each replaces the peer's
-    /// earlier ticket, so the last of the batch is the one kept.
+    /// earlier ticket, so the last of the batch is the one kept. A ticket the peer says lives longer than this side
+    /// lets the session be resumed ([`Established::resume_until`]) expires then, and one that has expired already is
+    /// not stored, so it takes no other's place.
     pub fn accept_batch(&mut self, session: &Established, batch: &TicketBatch, now: u64) {
         for e in batch.entries() {
+            let expiry = resume_until(now, e.lifetime_s).min(session.resume_until);
+            if expiry < now {
+                continue;
+            }
             self.insert(
                 Ticket {
                     tid: e.tid,
@@ -411,7 +431,7 @@ impl<const N: usize> ClientTickets<N> {
                     peer: session.peer,
                     alpn: session.alpn,
                     aead: session.traffic.aead,
-                    expiry: expiry(now, e.lifetime_s),
+                    expiry,
                 },
                 now,
             );
@@ -494,19 +514,13 @@ impl<const N: usize> ClientTickets<N> {
     }
 
     /// Load a state written by [`ClientTickets::export`] (after the caller unsealed it): every entry that has not
-    /// expired by `now` is stored as [`ClientTickets::accept_batch`] stores tickets. Returns how many were stored.
+    /// expired by `now`, read from the clock the export was made by, is stored as [`ClientTickets::accept_batch`] stores
+    /// tickets. Returns how many were stored.
     ///
     /// # Errors
     /// A [`WireError`] if `bytes` is not exactly one well-formed state; nothing is stored then.
     pub fn restore(&mut self, bytes: &[u8], now: u64) -> Result<usize, WireError> {
-        let mut check = Reader::new(bytes);
-        let count = read_export_header(&mut check)?;
-        for _ in 0..count {
-            read_export_entry(&mut check)?;
-        }
-        if !check.is_empty() {
-            return Err(WireError::Unexpected("trailing bytes"));
-        }
+        let count = Self::check(bytes)?;
         let mut r = Reader::new(bytes);
         read_export_header(&mut r)?;
         let mut stored = 0;
@@ -518,6 +532,23 @@ impl<const N: usize> ClientTickets<N> {
             }
         }
         Ok(stored)
+    }
+
+    /// Whether `bytes` is a state [`ClientTickets::export`] could have written, and how many tickets it holds; nothing
+    /// is stored.
+    ///
+    /// # Errors
+    /// A [`WireError`] if `bytes` is not exactly one well-formed state.
+    pub fn check(bytes: &[u8]) -> Result<usize, WireError> {
+        let mut r = Reader::new(bytes);
+        let count = read_export_header(&mut r)?;
+        for _ in 0..count {
+            read_export_entry(&mut r)?;
+        }
+        if !r.is_empty() {
+            return Err(WireError::Unexpected("trailing bytes"));
+        }
+        Ok(count)
     }
 }
 

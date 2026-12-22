@@ -128,27 +128,28 @@ fn started(clock: &Clock) -> Endpoint<impl Hosted<Platform = Clock> + use<>> {
 
 #[test]
 fn the_clock_saturates_and_follows_the_platform() {
+    let first = first_instant(1_700_000_000_000_000_000);
     for start in [0, u64::MAX - 5, T0] {
         let clock = Clock(Rc::new(core::cell::Cell::new(start)));
         let ep = started(&clock);
         let sh = &ep.0.shared;
-        assert_eq!(sh.now(), T0);
+        assert_eq!(sh.now(), first);
         clock.0.set(start.saturating_add(3));
-        assert_eq!(sh.now(), T0 + 3);
+        assert_eq!(sh.now(), first + 3);
         clock.0.set(u64::MAX);
-        assert_eq!(sh.now(), T0.saturating_add(u64::MAX - start));
+        assert_eq!(sh.now(), first.saturating_add(u64::MAX - start));
         // below the start the clock reads as the start, and a step back follows the platform
         clock.0.set(start.saturating_sub(1));
-        assert_eq!(sh.now(), T0);
+        assert_eq!(sh.now(), first);
         clock.0.set(start.saturating_add(2));
         let a = sh.now();
         clock.0.set(start.saturating_add(1));
         assert_eq!(a - sh.now(), 1);
         assert_eq!(sh.instant(0), start);
-        assert_eq!(sh.instant(T0 - 1), start);
-        assert_eq!(sh.instant(T0), start);
-        assert_eq!(sh.instant(T0 + 4), start.saturating_add(4));
-        assert_eq!(sh.instant(u64::MAX), start.saturating_add(u64::MAX - T0));
+        assert_eq!(sh.instant(first - 1), start);
+        assert_eq!(sh.instant(first), start);
+        assert_eq!(sh.instant(first + 4), start.saturating_add(4));
+        assert_eq!(sh.instant(u64::MAX), start.saturating_add(u64::MAX - first));
     }
 }
 
@@ -160,6 +161,88 @@ fn the_roles_clock_is_the_wall_clock_even_below_the_endpoints_first_instant() {
     assert_eq!(role_clock(origin, T0), wall, "the role starts at the wall clock");
     assert_eq!(role_clock(origin, T0 + 2 * sec), wall + 2 * sec);
     assert_eq!(endpoint_clock(origin, wall + 2 * sec), T0 + 2 * sec);
+}
+
+/// An endpoint on a platform whose wall clock reads `wall`.
+fn walled(wall: u64) -> Endpoint<impl Hosted> {
+    maybe_rolled(wall, false).unwrap()
+}
+
+/// A saved state with one ticket that expires at `expiry`, in the layout of `CoreStateOps.Enc` inside a version 2 state.
+fn state_with_a_ticket(expiry: u64) -> alloc::vec::Vec<u8> {
+    let mut entry = alloc::vec![1];
+    entry.extend_from_slice(&[7; 32]);
+    entry.extend_from_slice(&[1, b'a']);
+    entry.extend_from_slice(&[8; 16]);
+    entry.extend_from_slice(&[9; 32]);
+    entry.push(1);
+    entry.extend_from_slice(&expiry.to_be_bytes());
+    entry.extend_from_slice(&[0; 6]);
+    let mut core = alloc::vec![1];
+    core.extend_from_slice(&u32::try_from(entry.len() + 2).unwrap().to_be_bytes());
+    core.extend_from_slice(&[1, 1]);
+    core.extend_from_slice(&entry);
+    core.extend_from_slice(&[0; 4]);
+    let mut out = alloc::vec![2];
+    out.extend_from_slice(&u32::try_from(core.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(&core);
+    out.extend_from_slice(&[0; 10]);
+    out
+}
+
+/// What an endpoint started at the wall clock `wall` answers to a restore of `state`.
+fn restored(wall: u64, state: &[u8]) -> crate::Result<crate::Restored> {
+    let ep = walled(wall);
+    let mut restore = core::pin::pin!(ep.restore_state(state));
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    let core::task::Poll::Ready(restored) = restore.as_mut().poll(&mut cx) else {
+        unreachable!("a restore waits for nothing");
+    };
+    restored
+}
+
+/// How many tickets an endpoint started at the wall clock `wall` takes from a state with one that expires at `expiry`.
+fn taken(wall: u64, expiry: u64) -> usize {
+    restored(wall, &state_with_a_ticket(expiry)).unwrap().tickets
+}
+
+/// The tickets of a state are checked with a wall clock and without one, which takes none of them.
+#[test]
+fn a_state_with_a_malformed_ticket_is_refused_without_a_wall_clock_too() {
+    let mut state = state_with_a_ticket(u64::MAX);
+    // The ticket's identity algorithm: after the version and length of the state, those of the core's, and the version
+    // and count of its tickets.
+    state[5 + 5 + 2] = 0;
+    for wall in [0, 1_700_000_000 * SEC] {
+        let refused = restored(wall, &state).map(drop).unwrap_err();
+        assert_eq!(refused.kind(), crate::ErrorKind::Config);
+    }
+}
+
+/// The time a node was off counts: its next endpoint reads a ticket's expiry by the same clock, and one that has no
+/// wall clock to read takes no ticket.
+#[test]
+fn a_ticket_does_not_outlive_its_expiry_over_a_restart() {
+    const HOUR: u64 = 3600 * SEC;
+    let saved = 1_700_000_000 * SEC;
+    assert_eq!(
+        walled(saved).0.shared.now(),
+        saved,
+        "the clock counts from the wall clock"
+    );
+    assert_eq!(taken(saved + HOUR, saved + 2 * HOUR), 1, "an hour is left");
+    assert_eq!(
+        taken(saved + 3 * HOUR, saved + 2 * HOUR),
+        0,
+        "it expired while the node was off"
+    );
+    assert_eq!(
+        taken(0, T0 + HOUR),
+        0,
+        "no wall clock: nobody knows how long the node was off"
+    );
+    assert_eq!(taken(0, u64::MAX), 0, "nor whether the latest expiry of all has passed");
+    assert_eq!(taken(saved, T0 + HOUR), 0, "a state of a run without a wall clock");
 }
 
 /// The relay role's clock is read from the platform's wall clock when the endpoint is built, below the endpoint's

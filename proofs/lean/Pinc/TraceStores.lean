@@ -13,7 +13,7 @@ theorems are about and any difference exits with an error naming the line:
   must be those `export` wrote, byte for byte) and `Tickets.restore` (which decodes the recorded bytes itself) on the
   model store of the run. After every call the model's whole content (`exportList` of all tickets, oldest first) must
   equal the content read back from the real store, and the lengths must agree.
-* `siss`: `Tickets.issueBatch` with the recorded draws of the generator as the environment.
+* `siss`: `Tickets.issueSession` with the recorded draws of the generator as the environment.
 * `pget` / `pins`: `PrekeyCache.get` / `PrekeyCache.insert`.
 
 Byte strings are ids; the `idef` lines give the bytes of each id.
@@ -81,10 +81,12 @@ def replayEvent (j : J) (w : W) : Except String W := do
   | "cacc" =>
     let now ← natF j "now"
     let bs ← match (← field j "b").arr? with | some a => pure a.toList | none => throw "b"
+    let untl ← natF j "u"
     let mut tks : List Tk := []
     for e in bs do
       let t ← mkTk w e
-      check (t.expiry == expiryOf now (← natF e "lf")) s!"expiry {t.expiry} is not now {now} plus the lifetime"
+      check (t.expiry == clientExpiry now (← natF e "lf") untl)
+        s!"expiry {t.expiry} is not now {now} plus the lifetime, capped at {untl}"
       tks := tks ++ [t]
     let st := acceptBatch w.cl tks now
     clientSeen w j st
@@ -131,9 +133,8 @@ def replayEvent (j : J) (w : W) : Except String W := do
     let ds ← natList (← field j "draws")
     let draw : Nat → Option (List Nat) := fun p => (ds[p]?).map fun d => [d]
     let now ← natF j "now"
-    let life ← natF j "lf"
-    let mk : List Nat → Tk := fun tid => ⟨⟨0, []⟩, [], tid, [], 0, expiryOf now life, []⟩
-    let (st, r) := issueBatch w.sv mk now draw (← natF j "cnt")
+    let mk : Nat → List Nat → Tk := fun untl tid => ⟨⟨0, []⟩, [], tid, [], 0, untl, []⟩
+    let (st, r) := issueSession w.sv mk now (← natF j "u") draw (← natF j "cnt")
     match ← boolF j "ok" with
     | true =>
       let b ← natList (← field j "batch")

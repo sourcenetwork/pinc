@@ -149,24 +149,26 @@ structure Hello where
   aead : Nat
   tid : Field
   e : Field
+  ek : Field
   credit : Field
   deriving DecidableEq
 
 def helloFields (h : Hello) : List Field :=
-  [Labels.bytes Labels.resumeHandshake, [h.version], h.alpn, h.dcid, h.scid, [h.aead], h.tid, h.e, h.credit]
+  [Labels.bytes Labels.resumeHandshake, [h.version], h.alpn, h.dcid, h.scid, [h.aead], h.tid, h.e, h.ek, h.credit]
 
 /-- `absorb_resume_reply` followed by the tickets that `confirmation` absorbs: the binder, the responder's
-connection id, public value and credit record, then the bytes of the tickets. -/
+connection id, X25519 public value, ML-KEM ciphertext and credit record, then the bytes of the tickets. -/
 structure ResumeExt where
   binder : Field
   scid : Field
   e : Field
+  ct : Field
   credit : Field
   tickets : Field
   deriving DecidableEq
 
 def resumeFields (h : Hello) (r : ResumeExt) : List Field :=
-  helloFields h ++ [r.binder, r.scid, r.e, r.credit, r.tickets]
+  helloFields h ++ [r.binder, r.scid, r.e, r.ct, r.credit, r.tickets]
 
 /-- `absorb_identity` and `absorb_credit`: an identity (algorithm tag byte, public key) and a credit record. -/
 def identityCreditFields (alg : Nat) (key credit : Field) : List Field := [[alg], key, credit]
@@ -180,8 +182,8 @@ theorem initialFields_injective (a b : Initial) (h : initialFields a = initialFi
   simp_all [initialFields]
 
 theorem helloFields_injective (a b : Hello) (h : helloFields a = helloFields b) : a = b := by
-  obtain ⟨v, p, d, s, o, t, e, c⟩ := a
-  obtain ⟨v', p', d', s', o', t', e', c'⟩ := b
+  obtain ⟨v, p, d, s, o, t, e, k, c⟩ := a
+  obtain ⟨v', p', d', s', o', t', e', k', c'⟩ := b
   simp_all [helloFields]
 
 theorem th1Fields_injective (a b : Initial) (r s : ReplyExt) (h : th1Fields a r = th1Fields b s) :
@@ -223,10 +225,10 @@ theorem fullFields_injective (a b : Initial) (r s : ReplyExt) (h : fullFields a 
 
 theorem resumeFields_injective (a b : Hello) (r s : ResumeExt) (h : resumeFields a r = resumeFields b s) :
     a = b ∧ r = s := by
-  obtain ⟨v, p, d, sc, o, t, e, c⟩ := a
-  obtain ⟨v', p', d', sc', o', t', e', c'⟩ := b
-  obtain ⟨r1, r2, r3, r4, r5⟩ := r
-  obtain ⟨s1, s2, s3, s4, s5⟩ := s
+  obtain ⟨v, p, d, sc, o, t, e, k, c⟩ := a
+  obtain ⟨v', p', d', sc', o', t', e', k', c'⟩ := b
+  obtain ⟨r1, r2, r3, r4, r5, r6⟩ := r
+  obtain ⟨s1, s2, s3, s4, s5, s6⟩ := s
   simp_all [resumeFields, helloFields]
 
 /-- The identity and credit absorb is injective: the algorithm tag, the public key and the credit record are each

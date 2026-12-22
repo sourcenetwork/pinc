@@ -137,6 +137,10 @@ Body(c, chk) ==
               /\ r.res[2] <= Len(c.kr)
               /\ (Canonical(c) => /\ r.live = c /\ r.res = <<Len(c.tk), Len(c.kr), Len(c.ek)>>
                                   /\ O!Restore(r.live, bs, NOW) = r)
+              \* without a clock the restore is the same but for the tickets, and takes none of them, over what is there
+              /\ \A L \in Lives : LET q == O!Restore(L, bs, O!NoClock)
+                                     a == O!Restore(L, bs, NOW)
+                                 IN q.ok /\ q.live = [a.live EXCEPT !.tk = L.tk] /\ q.res = <<0, a.res[2], a.res[3]>>
               \* a second restore of any state keeps the bounds, whatever the tables held
               /\ \A L \in Lives : LET q == O!Restore(L, bs, NOW) IN q.ok /\ Within(q.live) /\ Distinct(q.live.tk)
        [] chk = "trunc" -> \A k \in 0..(n - 1) : \A L \in Lives : Refused(L, Take(bs, k))

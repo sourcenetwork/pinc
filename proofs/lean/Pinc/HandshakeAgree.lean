@@ -155,7 +155,7 @@ theorem agreement_resumed_flag {kn : Term → Prop} {K C : Nat} {g : G} (h : Rea
   · simp [a, b]
   · exfalso
     have hb : (g.rst r).resumed = false := by simpa using b
-    obtain ⟨x, ckp, thh, bb, rsc, e, -, hf1, -⟩ := (h3.ic i).resDone hi a
+    obtain ⟨x, ckp, thh, bb, rsc, e, c, -, hf1, -⟩ := (h3.ic i).resDone hi a
     obtain ⟨hd4, hd5, -⟩ := (h3.rc r).done hr hb
     rw [hf1, hd5] at hth
     cases hth
@@ -163,7 +163,7 @@ theorem agreement_resumed_flag {kn : Term → Prop} {K C : Nat} {g : G} (h : Rea
     have ha : (g.ist i).resumed = false := by simpa using a
     have hb : (g.rst r).resumed = true := by simpa using b
     obtain ⟨-, hf5, -⟩ := (h3.ic i).done hi ha
-    obtain ⟨p, e, -, h2, -⟩ := (h3.rc r).res (Or.inr ⟨hr, hb⟩)
+    obtain ⟨p, e, q, -, h2, -⟩ := (h3.rc r).res (Or.inr ⟨hr, hb⟩)
     rw [hf5, h2] at hth
     cases hth
   · have a' : (g.ist i).resumed = false := by simpa using a

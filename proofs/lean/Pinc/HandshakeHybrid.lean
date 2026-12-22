@@ -18,10 +18,13 @@ Signatures, hashes and the AEAD stay ideal.
 * Agreement and authentication hold against every attacker `kn`, a broken half included: `agreement_full`, `authI`
   and `authR` are stated for `ReachK kn` (`HandshakeInv`, `HandshakeAgree`); they rest on the signatures and on the
   keys being a function of the transcript.
-* `resumed_init_as_psk`, `resumed_resp_as_psk`: a resumed session runs no ML-KEM, its chain key is
-  `extract(extract(ck0, psk), ss_X)`; with X25519 broken its keys are known exactly when the pre-shared key it
-  descends from is. This is the design limit of resumption, not a flaw: its post-quantum protection is the one of
-  the full handshake that issued the ticket.
+* `resumed_init_three`, `resumed_resp_three`: a resumed session runs both exchanges again on top of the ticket's
+  pre-shared key, its chain key is `extract(extract(ck0, psk), ss_K || ss_X)`; its keys are known exactly when the
+  pre-shared key, the fresh ML-KEM secret and the fresh X25519 secret all are.
+* `resumed_secret_stolen`: against an attacker that knows every pre-shared key (`KnownP`: every ticket is stolen) and
+  broke one half of the hybrid, the keys of a resumption that an honest responder answered are still secret on both
+  sides. `resumed_stolen_bothbroken` is its limit: with both halves broken as well the
+  ticket's pre-shared key alone decides.
 -/
 
 namespace Pinc.Hs
@@ -70,7 +73,7 @@ theorem iAuth_full {kn : Term → Prop} {K C : Nat} {g : G} (h : ReachK kn K C g
     have hdn : (g.rst ((g.ist i).peer, k)).ph = .resumed ∨ (g.rst ((g.ist i).peer, k)).ph = .done :=
       (h3.rc ((g.ist i).peer, k)).resFlag hv
     have hrd := (h3.rc ((g.ist i).peer, k)).res (by rcases hdn with e | e <;> simp [e, hv])
-    obtain ⟨p, e, -, hh2, hh3, -⟩ := hrd
+    obtain ⟨p, e, q, -, hh2, hh3, -⟩ := hrd
     have : (g.ist i).ath = (g.ist i).th2 := hsI.2.2.2.2.2.2.2.2.1
     rw [this, hsI.2.2.2.2.2.1, hh3, hh2] at hath
     cases hath
@@ -238,35 +241,129 @@ theorem bothbroken_resp_known {K C : Nat} {g : G} (h : ReachK (KnownB true true)
   obtain ⟨a, b, c, d⟩ := keysB_known _ _ _ (g.rst r).thf hck1
   rw [hds, hdr, hdres, hdcid]; exact ⟨b, a, c, d⟩
 
-/-! ## Resumption runs no ML-KEM -/
+/-! ## Resumption runs both exchanges again -/
 
-/-- With X25519 broken, a resumed initiator's keys are known exactly when the pre-shared key it descends from is: the
-key whose binder is in its final transcript. -/
-theorem resumed_init_as_psk {bk : Bool} {K C : Nat} {g : G} (h : ReachK (KnownB true bk) K C g) (i : Nat × Nat)
+/-- A resumed initiator's keys are known exactly when all three secrets of its chain key are: the pre-shared key whose
+binder is in its final transcript, the KEM secret its own fresh key pair opens, and the Diffie-Hellman secret. -/
+theorem resumed_init_three {kn : Term → Prop} {bx bk : Bool} {K C : Nat} {g : G} (h : ReachK kn K C g) (i : Nat × Nat)
     (hd : (g.ist i).ph = .done) (hr : (g.ist i).resumed = true) :
-    ∃ p thh rsc e, (g.ist i).thf = thR thh (binder p thh) rsc e (g.ist i).pcr ∧
-      (KnownB true bk (g.ist i).send ↔ KnownB true bk p) ∧ (KnownB true bk (g.ist i).recv ↔ KnownB true bk p) ∧
-      (KnownB true bk (g.ist i).res ↔ KnownB true bk p) ∧ (KnownB true bk (g.ist i).cid ↔ KnownB true bk p) := by
+    ∃ p x thh rsc e c, (g.ist i).thf = thR thh (binder p thh) rsc e c (g.ist i).pcr ∧
+      ∀ k, k = (g.ist i).send ∨ k = (g.ist i).recv ∨ k = (g.ist i).res ∨ k = (g.ist i).cid →
+        (KnownB bx bk k ↔ KnownB bx bk p ∧ KnownB bx bk (DecapE x c) ∧ KnownB bx bk (Dh x (atomOf e))) := by
   have h3 := Inv3_reach h
-  obtain ⟨x, ckp, thh, b, rsc, e, ⟨p, hckp, -, hb, -⟩, hf, -, hs, hrv, hrs, hcid⟩ := (h3.ic i).resDone hd hr
-  have hdh : KnownB true bk (Dh x (atomOf e)) := (KnownB_Dh true bk _ _).2 (Or.inl rfl)
-  refine ⟨p, thh, rsc, e, by rw [hf, hb], ?_, ?_, ?_, ?_⟩ <;>
-    first | rw [hs] | rw [hrv] | rw [hrs] | rw [hcid]
-  all_goals simp only [KnownB, hckp]; exact ⟨fun h' => h'.1, fun h' => ⟨h', hdh⟩⟩
+  obtain ⟨x, ckp, thh, b, rsc, e, c, ⟨p, hckp, -, hb, -⟩, hf, -, hs, hrv, hrs, hcid⟩ := (h3.ic i).resDone hd hr
+  refine ⟨p, x, thh, rsc, e, c, by rw [hf, hb], ?_⟩
+  rintro k (rfl | rfl | rfl | rfl) <;> first | rw [hs] | rw [hrv] | rw [hrs] | rw [hcid]
+  all_goals simp only [KnownB, hckp]
 
-/-- With X25519 broken, a resumed responder's keys are known exactly when the pre-shared key of the ticket it accepted
-is. -/
-theorem resumed_resp_as_psk {bk : Bool} {K C : Nat} {g : G} (h : ReachK (KnownB true bk) K C g) (r : Nat × Nat)
+/-- A resumed responder's keys are known exactly when all three secrets of its chain key are: the pre-shared key of the
+ticket it accepted, the KEM secret it made for the key of the Hello, and the Diffie-Hellman secret. -/
+theorem resumed_resp_three {kn : Term → Prop} {bx bk : Bool} {K C : Nat} {g : G} (h : ReachK kn K C g) (r : Nat × Nat)
     (hd : (g.rst r).ph = .resumed ∨ ((g.rst r).ph = .done ∧ (g.rst r).resumed = true)) :
-    (KnownB true bk (g.rst r).send ↔ KnownB true bk (g.rst r).tpsk) ∧
-    (KnownB true bk (g.rst r).recv ↔ KnownB true bk (g.rst r).tpsk) ∧
-    (KnownB true bk (g.rst r).res ↔ KnownB true bk (g.rst r).tpsk) ∧
-    (KnownB true bk (g.rst r).cid ↔ KnownB true bk (g.rst r).tpsk) := by
+    ∃ e q, ∀ k, k = (g.rst r).send ∨ k = (g.rst r).recv ∨ k = (g.rst r).res ∨ k = (g.rst r).cid →
+      (KnownB bx bk k ↔ KnownB bx bk (g.rst r).tpsk ∧ KnownB bx bk (kem (rcoin r.1 r.2) q) ∧
+        KnownB bx bk (Dh (ry r.1 r.2) (atomOf e))) := by
   have h3 := Inv3_reach h
-  obtain ⟨p, e, -, -, -, hs, hrv, hrs, hcid, -, htp, -⟩ := (h3.rc r).res hd
-  have hdh : KnownB true bk (Dh (ry r.1 r.2) (atomOf e)) := (KnownB_Dh true bk _ _).2 (Or.inl rfl)
-  rw [hs, hrv, hrs, hcid, htp]
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp only [KnownB] <;> exact ⟨fun h' => h'.1, fun h' => ⟨h', hdh⟩⟩
+  obtain ⟨p, e, q, -, -, -, hs, hrv, hrs, hcid, -, htp, -⟩ := (h3.rc r).res hd
+  refine ⟨e, q, ?_⟩
+  rintro k (rfl | rfl | rfl | rfl) <;> first | rw [hs] | rw [hrv] | rw [hrs] | rw [hcid]
+  all_goals rw [htp]; simp only [KnownB]
+
+/-- The deduction of an attacker that stole every ticket: `KnownB`, and every pre-shared key is known. -/
+def KnownP (bx bk : Bool) : Term → Prop
+  | psk _ _ _ => True
+  | dh a b => bx = true ∨ owner a = att ∨ owner b = att
+  | kem c e => bk = true ∨ owner c = att ∨ ekNode e = att
+  | junk _ _ => bk = true
+  | ck1 a b => KnownP bx bk a ∧ KnownP bx bk b
+  | ck1r a k b => KnownP bx bk a ∧ KnownP bx bk k ∧ KnownP bx bk b
+  | hs k _ _ => KnownP bx bk k
+  | ck2 k _ => KnownP bx bk k
+  | app k _ _ => KnownP bx bk k
+  | res k _ => KnownP bx bk k
+  | cfk k _ => KnownP bx bk k
+  | cids k _ => KnownP bx bk k
+  | ckpsk k => KnownP bx bk k
+  | early k _ => KnownP bx bk k
+  | binder k _ => KnownP bx bk k
+  | conf k _ => KnownP bx bk k
+  | _ => False
+
+/-- What both sides of a resumption with one final transcript compute: the initiator opens the very KEM secret the
+responder made, both have the same Diffie-Hellman secret, and both key owners are the two honest nodes. -/
+theorem resumed_shared {kn : Term → Prop} {K C : Nat} {g : G} (h : ReachK kn K C g) (i r : Nat × Nat)
+    (hd : (g.ist i).ph = .done) (hri : (g.ist i).resumed = true)
+    (hrd : (g.rst r).ph = .resumed ∨ ((g.rst r).ph = .done ∧ (g.rst r).resumed = true))
+    (hth : (g.ist i).thf = (g.rst r).thf) :
+    ∃ x : Atom, owner x ≠ att ∧ r.1 ≠ att ∧
+      ∀ k, k = (g.ist i).send ∨ k = (g.ist i).recv ∨ k = (g.ist i).res ∨ k = (g.ist i).cid ∨
+          k = (g.rst r).send ∨ k = (g.rst r).recv ∨ k = (g.rst r).res ∨ k = (g.rst r).cid →
+        ∀ bx bk, (KnownP bx bk k ↔ KnownP bx bk (g.rst r).tpsk ∧
+          KnownP bx bk (kem (rcoin r.1 r.2) (eke x)) ∧ KnownP bx bk (Dh x (ry r.1 r.2))) := by
+  have h3 := Inv3_reach h
+  have hn : i.1 ≠ att := ((h3.ic i).ne (by simp [hd])).1
+  have hnr : r.1 ≠ att := (h3.rc r).ne (by rcases hrd with e | ⟨e, -⟩ <;> simp [e])
+  obtain ⟨x, ckp, thh, b, rsc, e, c, ⟨p, hckp, hthh, hb, hx⟩, hf, -, hs, hrv, hrs, hcid⟩ := (h3.ic i).resDone hd hri
+  obtain ⟨p', e', q', hthh', hf', -, hs', hrv', hrs', hcid', -, htp, -⟩ := (h3.rc r).res hrd
+  rw [hf, hf'] at hth
+  obtain ⟨h1, h2, -, he, hc, -⟩ := Term.thR.inj hth
+  rw [hb] at h2
+  have hpp : p = p' := (Term.binder.inj h2).1
+  rw [hthh, hthh'] at h1
+  obtain ⟨-, -, -, -, -, -, hex, hek, -⟩ := Term.thH.inj h1
+  have hkem : DecapE x c = kem (rcoin r.1 r.2) (eke x) := by rw [hc, ← hek]; simp [DecapE]
+  have hdh : Dh x (atomOf e) = Dh x (ry r.1 r.2) := by rw [he]; rfl
+  have hdh' : Dh (ry r.1 r.2) (atomOf e') = Dh x (ry r.1 r.2) := by rw [← hex]; exact Dh_comm _ _
+  refine ⟨x, by simp only [owner, hx]; exact hn, hnr, ?_⟩
+  rintro k (rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl)
+  · intro bx bk; rw [hs, hckp, hkem, hdh, htp, hpp]; simp only [KnownP]
+  · intro bx bk; rw [hrv, hckp, hkem, hdh, htp, hpp]; simp only [KnownP]
+  · intro bx bk; rw [hrs, hckp, hkem, hdh, htp, hpp]; simp only [KnownP]
+  · intro bx bk; rw [hcid, hckp, hkem, hdh, htp, hpp]; simp only [KnownP]
+  · intro bx bk; rw [hs', ← hek, hdh', htp]; simp only [KnownP]
+  · intro bx bk; rw [hrv', ← hek, hdh', htp]; simp only [KnownP]
+  · intro bx bk; rw [hrs', ← hek, hdh', htp]; simp only [KnownP]
+  · intro bx bk; rw [hcid', ← hek, hdh', htp]; simp only [KnownP]
+
+theorem KnownP_Dh (bx bk : Bool) (a b : Atom) :
+    KnownP bx bk (Dh a b) ↔ bx = true ∨ owner a = att ∨ owner b = att := by
+  unfold Dh
+  split
+  · simp only [KnownP]; constructor <;> intro h <;> rcases h with h | h | h <;> simp [h]
+  · simp only [KnownP]
+
+/-- A stolen ticket does not reveal a resumption: whatever the attacker does with every pre-shared key in hand, and with
+one of X25519 and ML-KEM broken as well, the keys of a resumption that an honest responder answered (both sides hold
+the same final transcript) are secret on both sides, for any number of sessions. -/
+theorem resumed_secret_stolen {bx bk : Bool} (hone : ¬ (bx = true ∧ bk = true)) {K C : Nat} {g : G}
+    (h : ReachK (KnownP bx bk) K C g) (i r : Nat × Nat) (hd : (g.ist i).ph = .done) (hri : (g.ist i).resumed = true)
+    (hrd : (g.rst r).ph = .resumed ∨ ((g.rst r).ph = .done ∧ (g.rst r).resumed = true))
+    (hth : (g.ist i).thf = (g.rst r).thf) :
+    ∀ k, k = (g.ist i).send ∨ k = (g.ist i).recv ∨ k = (g.ist i).res ∨ k = (g.ist i).cid ∨
+        k = (g.rst r).send ∨ k = (g.rst r).recv ∨ k = (g.rst r).res ∨ k = (g.rst r).cid → ¬ KnownP bx bk k := by
+  obtain ⟨x, hx, hr, hall⟩ := resumed_shared h i r hd hri hrd hth
+  intro k hk hkn
+  obtain ⟨-, h1, h2⟩ := (hall k hk bx bk).1 hkn
+  rw [KnownP_Dh] at h2
+  simp only [KnownP, ekNode] at h1
+  have hy : owner (ry r.1 r.2) ≠ att := by simp [ry, atom, owner]; exact hr
+  have hm : owner (rcoin r.1 r.2) ≠ att := by simp [rcoin, atom, owner]; exact hr
+  exact hone ⟨by rcases h2 with e | e | e <;> first | exact e | exact absurd e hx | exact absurd e hy,
+    by rcases h1 with e | e | e <;> first | exact e | exact absurd e hm | exact absurd e hx⟩
+
+/-- The limit of `resumed_secret_stolen`: with both halves broken as well, the keys are known exactly when
+the pre-shared key of the ticket the responder accepted is, and this attacker (`KnownP`) holds every one of those. -/
+theorem resumed_stolen_bothbroken {kn : Term → Prop} {K C : Nat} {g : G} (h : ReachK kn K C g) (i r : Nat × Nat)
+    (hd : (g.ist i).ph = .done) (hri : (g.ist i).resumed = true)
+    (hrd : (g.rst r).ph = .resumed ∨ ((g.rst r).ph = .done ∧ (g.rst r).resumed = true))
+    (hth : (g.ist i).thf = (g.rst r).thf) :
+    ∀ k, k = (g.ist i).send ∨ k = (g.ist i).recv ∨ k = (g.ist i).res ∨ k = (g.ist i).cid ∨
+        k = (g.rst r).send ∨ k = (g.rst r).recv ∨ k = (g.rst r).res ∨ k = (g.rst r).cid →
+      (KnownP true true k ↔ KnownP true true (g.rst r).tpsk) := by
+  obtain ⟨x, -, -, hall⟩ := resumed_shared h i r hd hri hrd hth
+  intro k hk
+  rw [hall k hk]
+  exact ⟨fun h' => h'.1, fun h' => ⟨h', Or.inl rfl, (KnownP_Dh _ _ _ _).2 (Or.inl rfl)⟩⟩
 
 #audit_axioms Pinc.Hs.secrecy_xbroken
 #audit_axioms Pinc.Hs.secrecy_kbroken
@@ -274,8 +371,10 @@ theorem resumed_resp_as_psk {bk : Bool} {K C : Nat} {g : G} (h : ReachK (KnownB 
 #audit_axioms Pinc.Hs.secrecy_resp_dh
 #audit_axioms Pinc.Hs.bothbroken_init_known
 #audit_axioms Pinc.Hs.bothbroken_resp_known
-#audit_axioms Pinc.Hs.resumed_init_as_psk
-#audit_axioms Pinc.Hs.resumed_resp_as_psk
+#audit_axioms Pinc.Hs.resumed_init_three
+#audit_axioms Pinc.Hs.resumed_resp_three
+#audit_axioms Pinc.Hs.resumed_secret_stolen
+#audit_axioms Pinc.Hs.resumed_stolen_bothbroken
 #audit_axioms Pinc.Hs.KnownB_ff
 
 end Pinc.Hs

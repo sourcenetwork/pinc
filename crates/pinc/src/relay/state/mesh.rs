@@ -87,6 +87,7 @@ impl<S, K: KeyStore, A: Access> Core<S, K, A> {
                 prekey: &self.dial_prekey,
                 peer_has_prekey: false,
                 ticket: None,
+                ticket_lifetime_s: 0,
                 early_data: false,
                 credit: CreditRecord::NONE,
             },

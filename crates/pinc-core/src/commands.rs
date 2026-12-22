@@ -589,6 +589,7 @@ ep_impl! {
             prekey,
             peer_has_prekey,
             ticket,
+            ticket_lifetime_s: self.cfg.ticket_lifetime_s,
             path: pid,
             path_info: path_info(&first, self.cfg.conn.interface_mtu),
         };

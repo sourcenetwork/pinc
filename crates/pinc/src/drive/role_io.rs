@@ -39,7 +39,7 @@ impl<H: Hosted> Shared<H> {
 
     /// The relay clock at endpoint time `now`.
     pub(super) fn relay_now(&self, now: u64) -> u64 {
-        super::role_clock(self.role_wall0, now)
+        super::role_clock(self.wall0, now)
     }
 
     /// Run the relay's timers when they are due, apply what it queued for the endpoint and tell it what the endpoint
@@ -75,7 +75,7 @@ impl<H: Hosted> Shared<H> {
             self.service(core, now);
         }
         if let Some(at) = role.due(rnow) {
-            core.add_deadline(super::endpoint_clock(self.role_wall0, at));
+            core.add_deadline(super::endpoint_clock(self.wall0, at));
         }
         moved
     }

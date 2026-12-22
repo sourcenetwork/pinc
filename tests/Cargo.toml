@@ -697,6 +697,10 @@ name = "pinc_early_data"
 path = "pinc_early_data.rs"
 
 [[test]]
+name = "pinc_resumption"
+path = "pinc_resumption.rs"
+
+[[test]]
 name = "pinc_per_core"
 path = "pinc_per_core.rs"
 

@@ -323,8 +323,10 @@ ep_impl! {
                 }
                 if let Some(conn) = slot.conn.as_mut() {
                     let mut env = env!(self, now);
-                    // The responder keeps one ticket of ours so it can dial back with a resumption.
-                    let _ = conn.issue_tickets(&mut env, &mut self.stores.tickets, 1, self.cfg.ticket_lifetime_s);
+                    // The responder keeps one ticket of ours so it can dial back with a resumption, unless this node
+                    // gives none.
+                    let count = usize::from(self.cfg.tickets_per_session.min(1));
+                    let _ = conn.issue_tickets(&mut env, &mut self.stores.tickets, count);
                 }
             }
         }

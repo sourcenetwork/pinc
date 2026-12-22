@@ -393,6 +393,7 @@ impl<P: Provider, const R: usize, const PEERS: usize> Connectivity<P, R, PEERS> 
             prekey: &self.prekey,
             peer_has_prekey: false,
             ticket: None,
+            ticket_lifetime_s: 0,
             early_data: false,
             credit: CreditRecord::NONE,
         };

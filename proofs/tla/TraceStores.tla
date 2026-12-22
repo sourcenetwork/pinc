@@ -6,7 +6,7 @@
 (* The Rust test tests/trace_stores.rs drives the real ClientTickets,      *)
 (* ServerTickets and PrekeyCache through the public API with seeded        *)
 (* random operations and records every call. Each recorded step must be a *)
-(* step of the operators of Tickets.tla (AcceptSeq, Take, Export, Restore, *)
+(* step of the operators of Tickets.tla (AcceptBatch, Take, Export, Restore,*)
 (* IssueBatch) or PrekeyCache.tla (ImplGet, ImplInsert), and what the      *)
 (* code returned must be what the operator returns: the ticket a take      *)
 (* returned, the exported tickets, the count a restore reported and        *)
@@ -17,7 +17,8 @@
 (* content of the store, read back with export, must equal the model's     *)
 (* slots in the order of the stamps. Byte strings are ids (the idef lines  *)
 (* only matter to the Lean replay); times are the code's nanoseconds, a    *)
-(* lifetime of L seconds is L * 10^9.                                      *)
+(* lifetime of L seconds is L * 10^9; u is the instant until which the     *)
+(* session of a call may be resumed.                                       *)
 (*                                                                         *)
 (* An export that fails (buffer too small) leaves the store unchanged, and *)
 (* the byte-level size is checked in Lean (TicketsExport.exportBytes); the *)
@@ -54,8 +55,8 @@ CNew == /\ Trace[i].t = "cnew"
         /\ i' = i + 1 /\ UNCHANGED <<sv, pcc>>
 
 CAcc == /\ Trace[i].t = "cacc"
-        /\ \A k \in 1..Len(Trace[i].b) : Trace[i].b[k].x = TK!Exp(Trace[i].now, Trace[i].b[k].lf)
-        /\ cl' = TK!AcceptSeq(cl, Tks(Trace[i].b), Trace[i].now)
+        /\ \A k \in 1..Len(Trace[i].b) : Trace[i].b[k].x = TK!ClientExp(Trace[i].now, Trace[i].b[k].lf, Trace[i].u)
+        /\ cl' = TK!AcceptBatch(cl, Tks(Trace[i].b), Trace[i].now)
         /\ ClientSeen(cl', Trace[i])
         /\ i' = i + 1 /\ UNCHANGED <<sv, pcc>>
 
@@ -91,7 +92,7 @@ SNew == /\ Trace[i].t = "snew"
         /\ i' = i + 1 /\ UNCHANGED <<cl, pcc>>
 
 SIss == /\ Trace[i].t = "siss"
-        /\ \A r \in {TK!IssueBatch(sv, Trace[i].draws, Trace[i].now, Trace[i].lf, Trace[i].cnt)} :
+        /\ \A r \in {TK!IssueBatch(sv, Trace[i].draws, Trace[i].now, Trace[i].u, Trace[i].cnt)} :
                /\ (r.res = "ok") = Trace[i].ok
                /\ Trace[i].ok => r.batch = Trace[i].batch
                /\ r.res # "rand"

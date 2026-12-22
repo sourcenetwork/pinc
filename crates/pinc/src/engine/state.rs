@@ -159,7 +159,7 @@ impl<S: KeyStore, A: Admit> Core<S, A> {
     }
 
     /// Load state made by [`export_state`](Self::export_state); nothing changes if it is not exactly one state.
-    pub(crate) fn restore_state(&mut self, now: u64, bytes: &[u8]) -> Result<Restored> {
+    pub(crate) fn restore_state(&mut self, now: Option<u64>, bytes: &[u8]) -> Result<Restored> {
         let bad = || Error::config("the bytes are not a state of this endpoint");
         let (core, book, seq) = parse(bytes).ok_or_else(bad)?;
         let r = self.node.endpoint_mut().restore_state(now, core).map_err(|_| bad())?;
@@ -331,7 +331,7 @@ mod tests {
         match kind {
             1 => {
                 let src = Src::of(&core_with_round_trip(), &vec![(node_of(3), vec![v4(1), v6(1)])], 5);
-                c.restore_state(NOW, &src.bytes(VERSION)).unwrap();
+                c.restore_state(Some(NOW), &src.bytes(VERSION)).unwrap();
             }
             2 => {
                 for i in 0..8 {
@@ -488,7 +488,7 @@ mod tests {
             let mut c = live(kind);
             let mut before = snap(&mut c);
             for bs in &inputs {
-                let r = c.restore_state(NOW, bs);
+                let r = c.restore_state(Some(NOW), bs);
                 let ok = r.is_ok();
                 if parse(bs).is_none() {
                     assert!(!ok);
@@ -531,7 +531,7 @@ mod tests {
         }
         let core0 = parse(&live(0).export_state(NOW).unwrap()).unwrap().0.to_vec();
         let new: Book = (0..3u8).map(|i| (node_of(200 + i), vec![v4(i)])).collect();
-        let r = c.restore_state(NOW, &Src::of(&core0, &new, 0).bytes(VERSION));
+        let r = c.restore_state(Some(NOW), &Src::of(&core0, &new, 0).bytes(VERSION));
         let (ok, addresses) = (r.is_ok(), r.map_or(0, |r| r.addresses));
         let added = new.iter().filter(|(n, _)| c.book.contains_key(n)).count();
         assert_eq!((c.book.len(), added), (BOOK_MAX, 0));

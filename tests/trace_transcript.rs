@@ -114,7 +114,7 @@ fn transcript_traces() {
     for l in labels {
         assert!(trace.contains(&format!("\"label\":\"{l}\"")), "no transcript of {l}");
     }
-    // a full handshake absorbs 20 fields; a resumption 14
+    // a full handshake absorbs 20 fields; a resumption 16
     assert!(trace.contains(r#""label":"PINC 2026 v1 handshake","fields":[["label",22],["version",1],["alpn",6]"#));
     assert!(
         trace
@@ -124,7 +124,7 @@ fn transcript_traces() {
     assert!(
         trace
             .lines()
-            .any(|l| l.contains("resume handshake\"") && l.matches("],[").count() == 13)
+            .any(|l| l.contains("resume handshake\"") && l.matches("],[").count() == 15)
     );
     let Some(dir) = std::env::var_os("PINC_TRACE_DIR") else {
         return;
