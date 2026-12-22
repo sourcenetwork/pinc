@@ -8,7 +8,7 @@
 //! events. The wire layout of every message is in [`message`]; the labels are in [`labels`].
 //!
 //! Around them: [`record`] (packet keys and header protection), [`keyroll`] (how a running session replaces its
-//! keys with a fresh Diffie-Hellman value), the [`CreditRecord`] each side sends, the [`AmpBudget`] and the ticket
+//! keys with a fresh ML-KEM and X25519 exchange), the [`CreditRecord`] each side sends, the [`AmpBudget`] and the ticket
 //! stores in [`tickets`].
 //!
 //! The crate is `no_std`, never allocates, uses no `dyn`, reads no clock or randomness, takes every primitive from
@@ -40,7 +40,7 @@ pub use credit::{CREDIT_RECORD_LEN, CreditRecord, WINDOW_UNIT};
 pub use error::Failure;
 pub use ids::{AeadSet, Alpn, AlpnList, ConnId, KeyHandle, LocalIdentity, VERSION};
 pub use initiator::{Initiator, InitiatorParams};
-pub use keyroll::{Answered, Completed, Rekey, Roll};
+pub use keyroll::{Answered, Completed, Rekey, Roll, RollMessage};
 pub use keys::{KeyRequest, KeyResponse, PrekeyInfo, PrekeyPolicy, SoftKeys, SoftPrekeys, prekey_hash};
 pub use message::{InitialForm, min_initial_len, reply_len};
 #[cfg(feature = "trace")]

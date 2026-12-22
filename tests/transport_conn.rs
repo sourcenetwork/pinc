@@ -15,7 +15,8 @@
 )]
 
 use pinc_crypto::IdentityAlg;
-use pinc_security::{Rekey, TicketBatch, TicketEntry};
+use pinc_security::keyroll::REQUEST_LEN;
+use pinc_security::{RollMessage, TicketBatch, TicketEntry};
 use pinc_tests::*;
 use pinc_transport::conn::{CloseReason, Drop, Lent, PathId};
 use pinc_transport::frame::{Frame, ext, write_ack};
@@ -604,12 +605,12 @@ fn established_only_frames() -> Vec<(&'static str, Vec<u8>)> {
         tid: [3; 16],
         lifetime_s: 60,
     });
-    let rekey = Rekey {
+    let request = RollMessage {
         answer: false,
-        share: [1; 32],
-        echo: [0; pinc_security::keyroll::ECHO_LEN],
+        id: [1; 8],
         switch_pn: 0,
     };
+    let rekey = request.half(false, &[1; REQUEST_LEN]).unwrap();
     vec![
         ("ACK", ack),
         ("CLOSE", encoded(&[Frame::Close { error: 0 }])),

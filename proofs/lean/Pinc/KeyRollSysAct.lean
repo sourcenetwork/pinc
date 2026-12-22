@@ -306,7 +306,7 @@ theorem rekeyRx_keys {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) (m :
           have hn : s.nxt = none := by
             by_cases hd : s.roll.isDup m = true
             · exfalso
-              -- a duplicate gives no Diffie-Hellman value
+              -- a duplicate gives no value
               obtain ⟨a, hl⟩ := isDup_last s.roll m hd
               rw [onRequest_dup s.roll m s.npn _ m.share a hl rfl ha'] at hor
               simp at hor
@@ -385,6 +385,15 @@ theorem genMonotone {P : Params} {S S' : Sys} (hr : Reach P S) (hs : Step P S S'
     · subst hn
       rw [a]
       exact deliver_gen (I.node n) p f S.now
+    · have : n = !d := by cases n <;> cases d <;> simp_all
+      rw [this, b]
+      exact ⟨Or.inl rfl, Or.inl rfl⟩
+  | half d p f hok =>
+    obtain ⟨a, b, _⟩ := deliverUpd_nd P S d p.half f
+    by_cases hn : n = d
+    · subst hn
+      rw [a]
+      exact deliver_gen (I.node n) p.half f S.now
     · have : n = !d := by cases n <;> cases d <;> simp_all
       rw [this, b]
       exact ⟨Or.inl rfl, Or.inl rfl⟩
@@ -498,6 +507,14 @@ theorem floorsRespected {P : Params} {S S' : Sys} (hr : Reach P S) (hs : Step P 
       exact floorsRespected_deliver hr (hnp p f rfl) hx hx'
     · have : n = !d := by cases n <;> cases d <;> simp_all
       rw [this, (deliverUpd_nd P S d p f).2.1] at hx'
+      rw [this] at hx
+      rw [hx] at hx'; cases hx'; rfl
+  | half d p f hok =>
+    by_cases hn : n = d
+    · subst hn
+      exact floorsRespected_deliver hr (hnp p.half f rfl) hx hx'
+    · have : n = !d := by cases n <;> cases d <;> simp_all
+      rw [this, (deliverUpd_nd P S d p.half f).2.1] at hx'
       rw [this] at hx
       rw [hx] at hx'; cases hx'; rfl
   | tick => have : (tickUpd S).nd n = S.nd n := rfl
@@ -615,6 +632,17 @@ theorem staleAnswerNoKey {P : Params} {S : Sys} (hr : Reach P S) {n : Bool} {p :
     simp at hd1
     rw [hd1]
     exact ⟨kn.1, by simp [Node.chg, rf.ders]⟩
+
+/-- A half that does not make its message whole starts, answers and completes no roll (`HalfDoesNothing`; a packet that
+promotes the staged key still does). -/
+theorem halfDoesNothing {P : Params} {S : Sys} (hr : Reach P S) (n : Bool) (p : Pkt) (f : Bool) :
+    ((deliverUpd P S n p.half f).nd n).roll = (S.nd n).roll ∧
+    ((deliverUpd P S n p.half f).nd n).out = (S.nd n).out ∧
+    ((deliverUpd P S n p.half f).nd n).chg = (S.nd n).chg ∧
+    (deliverUpd P S n p.half f).comp = S.comp ∧ (deliverUpd P S n p.half f).stl = S.stl := by
+  have rf := afterRecv_facts (hr.inv.node n) p.half f S.now
+  rw [(deliverUpd_nd P S n p.half f).1]
+  exact ⟨rf.roll, rf.out, by simp [Node.chg, rkOf, Pkt.half]; exact congrArg List.length rf.ders, rfl, rfl⟩
 
 /-- A seal never repeats a (secret, packet number) pair and a node's numbers increase (`FreshSeal`). -/
 theorem freshSeal {P : Params} {S : Sys} (hr : Reach P S) (n : Bool) :

@@ -25,7 +25,7 @@ primitive `expand`, only a hypothesis), the IV 12 bytes long. The nonce is the I
 XORed into its last 8 bytes; it is injective in `pn` below `2^64`.
 
 `no_nonce_reuse` is unconditional: it holds for every sequence of seals (any packet number offered, refusals
-included), failed or successful opens and rolls (any Diffie-Hellman value, refusals included). Nothing is assumed
+included), failed or successful opens and rolls (any fresh value, refusals included). Nothing is assumed
 about the caller: the strictly increasing numbers come from `sealK` itself and the distinct keys from `Sec`.
 One modelling choice is stated here, not hidden: a roll replaces the key (the transport does `pk = pk.rolled(..)`);
 `rolled` takes `&self`, so a caller could keep the old key and roll one key twice into two equal children, which
@@ -76,7 +76,7 @@ inductive Err where
   deriving DecidableEq
 
 /-- Traffic secrets: the free algebra of `roll_secret`. `base b` is a secret out of the handshake (`b` names it),
-`roll s dh` is `roll_secret(s, dh)` for the Diffie-Hellman value named `dh`. -/
+`roll s dh` is `roll_secret(s, dh)` for the fresh value named `dh`. -/
 inductive Sec where
   | base (b : Nat)
   | roll (s : Sec) (dh : Nat)
@@ -125,7 +125,7 @@ def openK (k : Key) (pn : Nat) (valid : Bool) : Key × Option Err :=
 /-- `PacketKey::open` of a packet that fails authentication. -/
 def openFail (k : Key) (pn : Nat) : Key × Option Err := openK k pn false
 
-/-- `PacketKey::rolled` with the Diffie-Hellman value named `dh`. -/
+/-- `PacketKey::rolled` with the fresh value named `dh`. -/
 def rolled (k : Key) (dh : Nat) : Key × Option Err :=
   if k.generation + 1 > u32max then (k, some .generationExhausted)
   else ({ k with secret := .roll k.secret dh, generation := k.generation + 1, sealed := 0, failed := 0, last := none },
@@ -244,7 +244,7 @@ theorem rolled_fresh_counters (k : Key) (dh : Nat) (h : (rolled k dh).2 = none) 
   · simp [a] at h
   · simp [a]
 
-/-- Two rolls of one secret with different Diffie-Hellman values give different secrets. -/
+/-- Two rolls of one secret with different fresh values give different secrets. -/
 theorem roll_distinct (s : Sec) (d e : Nat) (h : d ≠ e) : Sec.roll s d ≠ Sec.roll s e := by
   intro c; injection c with _ c2; exact h c2
 
@@ -313,11 +313,11 @@ def Sys.seal (s : Sys) (pn : Nat) : Sys :=
 /-- Offer a packet to `open`; `valid` says whether its tag verifies. -/
 def Sys.open_ (s : Sys) (pn : Nat) (valid : Bool) : Sys := ⟨(openK s.key pn valid).1, s.log⟩
 
-/-- Roll with the Diffie-Hellman value named `dh`; the key is replaced (a refusal changes nothing). -/
+/-- Roll with the fresh value named `dh`; the key is replaced (a refusal changes nothing). -/
 def Sys.roll (s : Sys) (dh : Nat) : Sys := ⟨(rolled s.key dh).1, s.log⟩
 
 /-- The states reachable by ANY sequence of operations: any packet number offered to `seal`, any packet offered to
-`open`, any Diffie-Hellman value offered to `rolled`, in any order. -/
+`open`, any fresh value offered to `rolled`, in any order. -/
 inductive Reach (a : Aead) (l : Limits) (b : Nat) : Sys → Prop where
   | init : Reach a l b ⟨Key.fresh a l b, []⟩
   | sealStep {s : Sys} (pn : Nat) : Reach a l b s → Reach a l b (s.seal pn)

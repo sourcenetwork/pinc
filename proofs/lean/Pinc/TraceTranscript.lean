@@ -68,7 +68,7 @@ def ticketSpec : List Spec := [fx "tid" 16, fx "credit" 6]
 def kinds : List (String × List Spec) :=
   [(Labels.handshake, fullSpec), (Labels.resumeHandshake, resumeSpec), (Labels.ticket, ticketSpec),
    (Labels.subSessionContext, [vr "alpn" 0 anyLen, vr "cc" 0 anyLen, vr "cs" 0 anyLen]),
-   (Labels.keyRollId, [fx "share" 32]), (Labels.kemKeyHash, [fx "encaps_key" 1184]), (Labels.chain, []),
+   (Labels.keyRollId, [fx "request" 1216, fx "answer" 1120]), (Labels.kemKeyHash, [fx "encaps_key" 1184]), (Labels.chain, []),
    (dtnChain, []),
    (dtnBundleId, [fx "node_alg" 1, fx "node_key" 32, fx "wall" 8, fx "counter" 4, fx "eph" 32]),
    (dtnTranscript, [fx "eph" 32, fx "x25519" 32, fx "kem_ek" 1184, fx "kem_ct" 1088, fx "node_alg" 1,

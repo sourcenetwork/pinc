@@ -8,7 +8,7 @@ open Pinc.KeyRoll
 `NodeInv` for each node, the packets on the network, the logs and the cross-node facts. Everything here is proved
 by induction over `Reach`. -/
 
-/-- A derivation as the other node sees it: the request and the Diffie-Hellman value. -/
+/-- A derivation as the other node sees it: the request and the value. -/
 def Der.core (e : Der) : T × T := (e.rid, e.dh)
 
 /-- Two lists, one a prefix of the other. -/

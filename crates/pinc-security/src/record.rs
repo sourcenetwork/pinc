@@ -3,7 +3,7 @@
 //! Invariants: the nonce of a packet is the IV XOR the packet number, and a packet number is below 2^62, so a
 //! (key, nonce) pair is never reused within a generation; a key that reached its usage limit refuses to seal or open
 //! and says so with [`RecordError::KeyRollRequired`], it never continues silently; a key of the next generation
-//! derives only from a secret the two sides computed together with a fresh Diffie-Hellman value (see
+//! derives only from a secret the two sides computed together in a fresh exchange (see
 //! [`crate::keyroll`]), never from the old secret alone, so there is no hash-only successor; the header key belongs
 //! to the first generation and is not rolled. Seal and open work in place over caller buffers with a detached tag.
 //! Nothing here allocates, reads a clock or a random source, or panics.
@@ -260,15 +260,15 @@ impl<P: Provider> PacketKey<P> {
         }
     }
 
-    /// The next key generation: its secret is `roll_secret(secret, dh)` for the fresh Diffie-Hellman value `dh` the
-    /// two sides computed together (see [`crate::keyroll`]). The usage limits carry over; the counters start again.
+    /// The next key generation: its secret is `roll_secret(secret, fresh)` for the value `fresh` the two sides
+    /// computed together (see [`crate::keyroll`]). The usage limits carry over; the counters start again.
     ///
     /// # Errors
     /// [`RecordError::GenerationExhausted`] after 2^32 - 1 rolls; [`RecordError::Crypto`] if the provider refuses
     /// the key.
-    pub fn rolled(&self, p: &P, dh: &Secret<32>) -> Result<Self, RecordError> {
+    pub fn rolled(&self, p: &P, fresh: &Secret<32>) -> Result<Self, RecordError> {
         let generation = self.generation.checked_add(1).ok_or(RecordError::GenerationExhausted)?;
-        let secret = roll_secret(&self.secret, dh);
+        let secret = roll_secret(&self.secret, fresh);
         Ok(Self::at_generation(p, self.aead, secret, generation, self.limits)?)
     }
 }

@@ -19,7 +19,8 @@
 
 use std::ops::RangeInclusive;
 
-use pinc_security::{Rekey, TicketBatch, TicketEntry};
+use pinc_security::keyroll::REQUEST_LEN;
+use pinc_security::{RollMessage, TicketBatch, TicketEntry};
 use pinc_tests::SplitMix64;
 use pinc_transport::frame::{
     Ack, Frame, FrameError, FrameIter, MAX_ACK_RANGES, MAX_STREAM_END, ack_len, datagram_overhead, stream_overhead, ty,
@@ -151,22 +152,20 @@ fn frames_have_the_documented_bytes() {
         (Frame::Sleep, vec![0x3b]),
         (Frame::Wake, vec![0x3c]),
         (
-            Frame::Rekey(Rekey {
-                answer: false,
-                share: [7; 32],
-                echo: [0; 8],
-                switch_pn: 0,
-            }),
-            [vec![0x3d, 0], vec![7; 32]].concat(),
+            rekey(false, false, 0, &[7; REQUEST_LEN]),
+            [vec![0x3d, 2], vec![5; 8], vec![7; 608]].concat(),
         ),
         (
-            Frame::Rekey(Rekey {
-                answer: true,
-                share: [8; 32],
-                echo: [5; 8],
-                switch_pn: 300,
-            }),
-            [vec![0x3d, 1], vec![8; 32], vec![5; 8], vec![0xac, 0x02]].concat(),
+            rekey(false, true, 0, &[7; REQUEST_LEN]),
+            [vec![0x3d, 3], vec![5; 8], vec![7; 608]].concat(),
+        ),
+        (
+            rekey(true, false, 300, &[8; REQUEST_LEN]),
+            [vec![0x3d, 4], vec![5; 8], vec![0xac, 0x02], vec![8; 560]].concat(),
+        ),
+        (
+            rekey(true, true, 300, &[8; REQUEST_LEN]),
+            [vec![0x3d, 5], vec![5; 8], vec![0xac, 0x02], vec![8; 560]].concat(),
         ),
         (Frame::Ready, vec![0x3e]),
         (
@@ -523,7 +522,6 @@ struct Spec {
     b: u64,
     c: u64,
     data: Vec<u8>,
-    token: [u8; 16],
     path: [u8; 8],
     flag: bool,
     implicit: bool,
@@ -538,17 +536,15 @@ fn spec() -> impl Strategy<Value = Spec> {
         0u8..=255,
         (value(), value(), value()),
         proptest::collection::vec(any::<u8>(), 0..300),
-        any::<[u8; 16]>(),
         any::<[u8; 8]>(),
         (any::<bool>(), any::<bool>()),
     )
-        .prop_map(|(sel, (a, b, c), data, token, path, (flag, implicit))| Spec {
+        .prop_map(|(sel, (a, b, c), data, path, (flag, implicit))| Spec {
             sel,
             a,
             b,
             c,
             data,
-            token,
             path,
             flag,
             implicit,
@@ -557,13 +553,14 @@ fn spec() -> impl Strategy<Value = Spec> {
 
 const KINDS: u8 = 26;
 
-impl Spec {
-    fn token_share(&self) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        out[..16].copy_from_slice(&self.token);
-        out[16..].copy_from_slice(&self.token);
-        out
-    }
+/// A REKEY frame of a message with id 5 repeated: half of a body of one repeated byte.
+fn rekey(answer: bool, second: bool, switch_pn: u64, body: &[u8; REQUEST_LEN]) -> Frame<'_> {
+    let message = RollMessage {
+        answer,
+        id: [5; 8],
+        switch_pn,
+    };
+    Frame::Rekey(message.half(second, body).unwrap())
 }
 
 /// A frame of every kind but ACK (which has its own tests), chosen by `sel`.
@@ -591,12 +588,8 @@ fn frame(s: &Spec) -> Frame<'_> {
         14 => Frame::PathChallenge(s.path),
         15 => Frame::PathResponse(s.path),
         16 => Frame::Close { error: a },
-        17 => Frame::Rekey(Rekey {
-            answer: s.flag,
-            share: s.token_share(),
-            echo: if s.flag { [3; 8] } else { [0; 8] },
-            switch_pn: if s.flag { a } else { 0 },
-        }),
+        17 if s.flag => rekey(true, s.implicit, a, &[3; REQUEST_LEN]),
+        17 => rekey(false, s.implicit, 0, &[4; REQUEST_LEN]),
         18 => Frame::Datagram {
             data: &s.data,
             implicit_len: s.implicit,
@@ -718,12 +711,8 @@ fn frame_paths_allocate_nothing() {
         Frame::PathChallenge([1; 8]),
         Frame::PathResponse([1; 8]),
         Frame::Close { error: 1 },
-        Frame::Rekey(Rekey {
-            answer: true,
-            share: [3; 32],
-            echo: [4; 8],
-            switch_pn: 9,
-        }),
+        rekey(true, false, 9, &[3; REQUEST_LEN]),
+        rekey(false, true, 0, &[3; REQUEST_LEN]),
         Frame::Datagram {
             data: &data,
             implicit_len: false,

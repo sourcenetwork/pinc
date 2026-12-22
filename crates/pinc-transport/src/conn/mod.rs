@@ -107,7 +107,7 @@ pub use handshake::{Machines, RESPONDER_HOLD, connect_limit, handshake_end, hand
 pub use held::{Held, Shared};
 pub use hooks::{SubOpen, SubWait};
 #[cfg(feature = "trace")]
-pub use keys::trace::{KeyEvent, KeysView, Slot};
+pub use keys::trace::{KeyEvent, KeysView, Note, Slot};
 pub use lent::Lent;
 #[cfg(feature = "trace")]
 pub use mtu::trace::{MtuProbe, MtuView};

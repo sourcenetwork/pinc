@@ -23,6 +23,7 @@ import Pinc.KeyRollSysCex
 #audit_axioms Pinc.KeyRollSys.dupRequestAnswered
 #audit_axioms Pinc.KeyRollSys.dialerWins
 #audit_axioms Pinc.KeyRollSys.staleAnswerNoKey
+#audit_axioms Pinc.KeyRollSys.halfDoesNothing
 #audit_axioms Pinc.KeyRollSys.duplicate_answered_again
 #audit_axioms Pinc.KeyRollSys.stale_answer_ignored
 #audit_axioms Pinc.KeyRollSys.no_orphan_after_collision

@@ -309,7 +309,7 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `FinishResend_pto` | FIRES 6 -> 5 |
 | `FirstWindows` | SESS {1, 2, 3, 4} -> {1, 2, 3} |
 | `FirstWindows_one` | SESS {1, 2, 3, 4} -> {1, 2, 3} |
-| `Frame` | the frames: Frames (545) -> FramesQuick (177), the 130-byte payload in 7 frames instead of 81 |
+| `Frame` | the frames: Frames (593) -> FramesQuick (189), the 130-byte payload in 7 frames instead of 81 |
 | `FramePack` | Normal -> NormalQuick (41472 -> 544 normal cases: every source together, every switch apart), Other -> OtherQuick (rooms {24, 40, 64} -> {24, 64}, ACKs 3 -> 2, streams 4 -> 3) |
 | `FramePack_built` | MAXRANGES 3 -> 2 |
 | `FramePack_modes` | Normal -> NormalQuick (41472 -> 544 normal cases: every source together, every switch apart), Other -> OtherQuick (rooms {24, 40, 64} -> {24, 64}, ACKs 3 -> 2, streams 4 -> 3) |
@@ -401,13 +401,13 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `Keepalive_norev` | NOWS {0, 20, 100, 110} -> {0, 100, 110} |
 | `Keepalive_plain` | NOWS {0, 20, 100, 110} -> {0, 100, 110} |
 | `KeyRoll` | MaxPn 2 -> 1, MaxTime 2 -> 1 |
+| `KeyRoll_bothbroken` | MaxPn 2 -> 1 |
 | `KeyRoll_collide` | MaxPn 2 -> 1 (both requests, the answer and a packet under the new key still fit); bounded by constraint: behaviours of at most 8 levels (KeyRoll_collideQuickBound) |
 | `KeyRoll_forge` | MaxTime 2 -> 1, Sat 2 -> 1; bounded by constraint: behaviours of at most 8 levels (KeyRoll_forgeQuickBound) |
 | `KeyRoll_gate` | MaxPn 2 -> 1 (a request, its resend and the answer still fit) |
 | `KeyRoll_good` | MaxPn 2 -> 1, MaxTime 2 -> 1, Sat 2 -> 1 (one roll in all: Cap0 = Cap1 = 1) |
 | `KeyRoll_stale` | MaxPn 2 -> 1, MaxTime 2 -> 1 |
 | `KeyRoll_two` | MaxPn 2 -> 1 |
-| `KeyRoll_xbroken` | MaxPn 2 -> 1 |
 | `KeystoreSealed` | the alteration symbols Syms (of the blobs of both keys) -> SymsQuick (of the blobs of key k1), the representatives Reps 8 -> RepsQuick 4 (the one-symbol header) |
 | `KeystoreStore` | steps MaxSteps 6 -> 3 (MaxSteps <- MaxStepsQuick) |
 | `Layout` | SmallLen 2100 -> 150, PreN 24 -> 9, Seeds -> SeedsQuick (every family over fewer values, the boundary ones kept) |
@@ -542,7 +542,7 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `Recovery_count` | HOR 7 -> 5 |
 | `Recovery_flags` | PNMAX 2 -> 1, HOR 90 -> 45, LATEN 2 -> 1 |
 | `Recovery_flushdown` | PNMAX 2 -> 1, SIZES {1, 2} -> {1}, PMAX 1 -> 0, HOR 90 -> 45, LATEN 2 -> 1 (KMAX 4 kept: a probe firing needs send, ack, send, timeout) |
-| `RekeyCodec` | Shares -> SharesQuick: 3 shares -> 1 |
+| `RekeyCodec` | Patterns -> PatternsQuick: 3 patterns of the bytes of a half -> 1 |
 | `ReplyPath` | NP 4 -> 2 places, Ids {1..5} -> {1, 2, 3} (one more than the places, so a full table meets a new path), HDMAX 2 -> 1 |
 | `ReplyPath_coalesced` | Ids {1, 2, 3, 4, 5} -> {1, 2, 3, 4} |
 | `ReplyPath_held` | Ids {1, 2, 3, 4, 5} -> {1, 2, 3, 4} |
