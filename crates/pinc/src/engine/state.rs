@@ -3,8 +3,8 @@
 //!
 //! The host stores the bytes [`export_state`](Core::export_state) makes and gives them back to a restarted endpoint
 //! with [`restore_state`](Core::restore_state); the first dial to a peer from before the restart then resumes its
-//! session, with data in the first flight. The bytes hold pre-shared keys: seal them with the identity's key store
-//! before they reach a disk (`Endpoint::seal_state`).
+//! session, with data in the first flight when the node opted in to early data. The bytes hold pre-shared keys: seal
+//! them with the identity's key store before they reach a disk (`Endpoint::seal_state`).
 //!
 //! Format, all integers big-endian: `version(1) core_len(4) core addresses(2) { alg(1) node(32) n(1) { tag(1) ip(4 or 16)
 //! port(2) } } record_seq(8)`, where `core` is the endpoint's own state (`pinc-core`) and `record_seq` is the sequence

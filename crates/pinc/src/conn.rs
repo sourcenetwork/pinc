@@ -188,9 +188,10 @@ impl<H: Hosted> Connection<H> {
         self.0.info.dialer
     }
 
-    /// Whether this node's dial resumed an earlier session with a ticket, which saves a round trip and lets data go in
-    /// the first flight. Only the dialing side knows; the accepting side reports `false`. Exact once the peer has
-    /// answered ([`answered`](Self::answered)); a connection handed over before that reads `false` until then.
+    /// Whether this node's dial resumed an earlier session with a ticket, which saves the work of a full handshake
+    /// and, with [`Builder::early_data`](crate::Builder::early_data) on, lets data go in the first flight. Only the
+    /// dialing side knows; the accepting side reports `false`. Exact once the peer has answered
+    /// ([`answered`](Self::answered)); a connection handed over before that reads `false` until then.
     pub fn resumed(&self) -> bool {
         self.0.info.resumed.get()
     }

@@ -171,6 +171,7 @@ import Pinc.HandshakeAgree
 import Pinc.HandshakeSecrecy
 import Pinc.HandshakeStore
 import Pinc.HandshakeEarly
+import Pinc.HandshakeOptIn
 import Pinc.HandshakeRej
 
 import Pinc.HandshakeTicket

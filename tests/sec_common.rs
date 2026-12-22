@@ -167,6 +167,9 @@ pub(crate) struct World {
     pub tickets_per_session: u8,
     pub i_credit: CreditRecord,
     pub r_credit: CreditRecord,
+    /// Whether each side takes part in 0-RTT.
+    pub i_early_data: bool,
+    pub r_early_data: bool,
 }
 
 impl World {
@@ -194,6 +197,8 @@ impl World {
             stores: ResponderStores::default(),
             client: ClientTickets::new(),
             r_alpns: vec![ALPN, ALPN_B],
+            i_early_data: true,
+            r_early_data: true,
             tickets_per_session: 1,
             i_credit: CreditRecord::NONE,
             r_credit: CreditRecord::NONE,
@@ -227,6 +232,7 @@ impl World {
                 prekey: &prekey,
                 peer_has_prekey,
                 ticket,
+                early_data: self.i_early_data,
                 credit: self.i_credit,
             },
         )
@@ -246,6 +252,7 @@ impl World {
         );
         cfg.tickets_per_session = self.tickets_per_session;
         cfg.credit = self.r_credit;
+        cfg.early_data = self.r_early_data;
         Responder::new(cfg)
     }
 

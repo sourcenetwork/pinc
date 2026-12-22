@@ -42,6 +42,12 @@
 (* the responder's signature verified. Anything else is absorbed and so    *)
 (* authenticated through the transcript.                                   *)
 (*                                                                         *)
+(* Early data is opt-in on each side (InitiatorParams::early_data,         *)
+(* ResponderConfig::early_data): INew and RHello take the switch of their  *)
+(* node as ed. With it off the side derives no early keys and raises no    *)
+(* "early"; the messages and every other key are the same, since nothing   *)
+(* is computed from the early keys.                                        *)
+(*                                                                         *)
 (* A step returns [st, out, ev, err] (the responder also sto and iss, the  *)
 (* initiator also sg): the new local state, the messages sent, the events  *)
 (* raised ("early", "est", "rejected", "failed"), "ok" / "drop" (the input *)
@@ -282,25 +288,25 @@ IBeginFull(n, st0, x, dcid, short, thh) ==
                           !.mode = IF short THEN "short" ELSE "full", !.thh = thh, !.early = NIL, !.sends = 1]
     IN Ok(st, {IInitMsg(n, st, short)}, {})
 
-(* Initiator::begin_resume with a ticket tk = [tid, psk, peer, al, ad, cr] *)
-IBeginResume(n, st0, x, dcid, tk) ==
+(* Initiator::begin_resume with a ticket tk = [tid, psk, peer, al, ad, cr]; ed: this side opted in to early data *)
+IBeginResume(n, st0, x, dcid, tk, ed) ==
     LET e == Pub(x)
         thh == ThH("ok", st0.al, dcid, st0.sc, tk.ad, tk.tid, e, st0.cr)
         b == Binder(tk.psk, thh)
         ckp == CkPsk(tk.psk)
     IN Ok([st0 EXCEPT !.ph = "resume", !.x = x, !.dc = dcid, !.mode = "resume", !.ckpsk = ckp, !.thh = thh,
-                      !.binder = b, !.early = Early(ckp, thh), !.tid = tk.tid, !.ad = tk.ad, !.rcr = tk.cr, !.sends = 1],
+                      !.binder = b, !.early = IF ed THEN Early(ckp, thh) ELSE NIL, !.tid = tk.tid, !.ad = tk.ad, !.rcr = tk.cr, !.sends = 1],
           {M([ty |-> "Hello", ver |-> "ok", al |-> st0.al, dc |-> dcid, sc |-> st0.sc, ad |-> tk.ad, tid |-> tk.tid,
               e |-> e, binder |-> b, cr |-> st0.cr, len |-> LH])},
-          {"early"})
+          IF ed THEN {"early"} ELSE {})
 
 (* Initiator::new: the dial parameters (short: the responder is known to cache the prekey and the host allows short
-   Initials), and a ticket (NoTk for none) *)
-INew(n, k, peer, al, short, tk) ==
+   Initials), a ticket (NoTk for none), and whether this side opted in to early data *)
+INew(n, k, peer, al, short, tk, ed) ==
     LET st0 == [INil EXCEPT !.peer = peer, !.al = al, !.sc = Cid("i", n, k), !.of = Off(n), !.cr = Cr(n), !.short = short]
         x == <<"i", n, k>>
         dcid == Cid("d", n, k)
-    IN IF tk # NoTk THEN IBeginResume(n, st0, x, dcid, tk) ELSE IBeginFull(n, st0, x, dcid, short, NIL)
+    IN IF tk # NoTk THEN IBeginResume(n, st0, x, dcid, tk, ed) ELSE IBeginFull(n, st0, x, dcid, short, NIL)
 
 (* the resumption reply as the initiator computes it, from the secrets of a Hello (x, thh, binder, ckpsk) *)
 RrThr(thh, binder, m) == ThR(thh, binder, m.sc, m.e, m.cr)
@@ -507,8 +513,8 @@ RRepeat(st, sto, m) ==
     IN IF st.thh # thh \/ sp > RB THEN RRes(st1, {}, {}, "drop", sto, {}, {})
        ELSE RRes([st1 EXCEPT !.nre = @ + 1], {st.reply}, {}, "ok", sto, {}, {})
 
-(* Responder::on_hello; cs are the id draws of issue_batch *)
-RHello(st, s, sto, m, cs) ==
+(* Responder::on_hello; cs are the id draws of issue_batch, ed: this side opted in to early data *)
+RHello(st, s, sto, m, cs, ed) ==
     LET y == <<"r", s[1], s[2]>>
         thh == ThH(m.ver, m.al, m.dc, m.sc, m.ad, m.tid, m.e, m.cr)
         i0 == FindTid(sto.tks, m.tid)
@@ -533,12 +539,12 @@ RHello(st, s, sto, m, cs) ==
        ELSE IF ~usable THEN ROk(st, {M([ty |-> "RRej", echo |-> thh])}, {}, stoRej)
        ELSE IF ~is.ok THEN RRes([st EXCEPT !.ph = "failed"], {}, {"failed"}, "fatal", sto1, iss, {})
        ELSE RRes([st EXCEPT !.ph = "resumed", !.peer = t.peer, !.tid = m.tid, !.tpsk = t.psk, !.thh = thh,
-                            !.early = Early(ckp, thh), !.send = AppK(ck2, "R", thr), !.recv = AppK(ck2, "I", thr),
+                            !.early = IF ed THEN Early(ckp, thh) ELSE NIL, !.send = AppK(ck2, "R", thr), !.recv = AppK(ck2, "I", thr),
                             !.res = ResK(ck2, thr), !.cid = CidK(ck2, thr), !.ath = thr, !.thf = thr,
                             !.mytids = is.tids, !.al = m.al, !.ad = t.ad, !.dc = m.dc, !.sc = m.sc, !.pcr = m.cr,
                             !.rcr = t.cr, !.reply = reply, !.spent = 0, !.sgn = TRUE, !.auth = TRUE, !.est = TRUE,
                             !.resumed = TRUE],
-                 {reply}, {"early", "est"}, "ok", sto1, iss, {})
+                 {reply}, IF ed THEN {"early", "est"} ELSE {"est"}, "ok", sto1, iss, {})
 
 (* Responder::retransmit: the loss timer fired while waiting for the Finish *)
 RRetransmit(st, sto) ==
@@ -548,11 +554,11 @@ RRetransmit(st, sto) ==
 RShed(st) == IF st.ph = "resumed" THEN [st EXCEPT !.ph = "done"] ELSE st
 
 (* Responder::handle *)
-RHandle(st, s, sto, m, cs) ==
+RHandle(st, s, sto, m, cs, ed) ==
     IF st.ph = "failed" THEN RDrop(st, sto)
     ELSE CASE m.ty = "Init" -> RInitial(st, s, sto, m)
            [] m.ty = "Fin" -> RFinish(st, s, sto, m, cs)
-           [] m.ty = "Hello" -> RHello(st, s, sto, m, cs)
+           [] m.ty = "Hello" -> RHello(st, s, sto, m, cs, ed)
            [] OTHER -> RDrop(st, sto)
 
 =============================================================================

@@ -84,6 +84,7 @@ impl Pinc {
             batch: 8,
             mtu: 1500,
             recv_buffer: 0,
+            early_data: false,
             local: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
             carriers: NoCarriers,
             hub: false,
@@ -111,6 +112,7 @@ pub struct Builder<S = SoftwareStore, D = NoDiscovery, A = AllowAll, C = NoCarri
     batch: usize,
     mtu: u16,
     recv_buffer: usize,
+    early_data: bool,
     local: SocketAddr,
     carriers: C,
     hub: bool,
@@ -164,6 +166,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             batch: self.batch,
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
+            early_data: self.early_data,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -237,6 +240,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             batch: self.batch,
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
+            early_data: self.early_data,
             local: self.local,
             carriers: CarrierFns::new(open, read, write, close),
             hub: self.hub,
@@ -261,6 +265,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             batch: self.batch,
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
+            early_data: self.early_data,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -277,6 +282,24 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
     #[must_use]
     pub const fn connect_timeout(mut self, wait: Duration) -> Self {
         self.connect_timeout = wait;
+        self
+    }
+
+    /// Whether a session that resumes an earlier one sends and accepts data with the first flight (0-RTT early data).
+    /// Off by default: what is written to a resumed session leaves once the peer answered, a round trip later, and early
+    /// data a peer sends is dropped and arrives again under the session's own keys. A full handshake never carries any.
+    ///
+    /// Turning it on saves that round trip and gives up two guarantees, for the data of the first flight alone:
+    ///
+    /// - It may be delivered twice. Whoever records a first flight can hold it back, let this endpoint give up on it and
+    ///   send the same data over a full handshake, and deliver the recording afterwards; the peer then takes the data on
+    ///   two sessions. Turn it on only when every protocol of the endpoint may read a message twice.
+    /// - It has no forward secrecy: its key comes from the ticket alone, so whoever learns the ticket's key reads it.
+    ///
+    /// The setting covers every session of the endpoint, those it keeps with its hubs included.
+    #[must_use]
+    pub const fn early_data(mut self, on: bool) -> Self {
+        self.early_data = on;
         self
     }
 
@@ -326,6 +349,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             batch: self.batch,
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
+            early_data: self.early_data,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -469,6 +493,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             batch: _,
             mtu,
             recv_buffer,
+            early_data,
             local,
             carriers,
             hub,
@@ -501,6 +526,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             max_gso: gso,
             mtu,
             recv_buffer,
+            early_data,
             locals: interfaces(local),
             relays: relays.clone(),
             hub,

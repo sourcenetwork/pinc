@@ -86,6 +86,27 @@ fn resumption_with_0rtt_keys() {
     });
 }
 
+/// The early keys exist only on a side that turned early data on; the resumption completes in the same two messages
+/// whichever sides did, and both sides hold the same session keys.
+#[test]
+fn a_side_with_early_data_off_makes_no_early_keys() {
+    big_stack(|| {
+        for (i_on, r_on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut w = world();
+            (w.i_early_data, w.r_early_data) = (i_on, r_on);
+            w.full();
+            let out = resume(&mut w);
+            assert!(out.both_established(), "{:?} {:?}", out.i_errs, out.r_errs);
+            assert_eq!(out.types(), vec![6, 7]);
+            assert_eq!((out.i_early().is_some(), out.r_early().is_some()), (i_on, r_on));
+            let (i, r) = (out.i_est().unwrap(), out.r_est().unwrap());
+            assert!(i.resumed && r.resumed);
+            assert_same_keys(i, r);
+            assert_data_flows(&w.i_prov, &w.r_prov, i, r);
+        }
+    });
+}
+
 #[test]
 fn nothing_is_resent_after_a_resumption_completed() {
     big_stack(|| {
@@ -351,11 +372,12 @@ fn the_resume_run_allocates_nothing() {
             };
             w.prekeys.acquire(&mut env).unwrap()
         };
-        let cfg = pinc_security::ResponderConfig::new(
+        let mut cfg = pinc_security::ResponderConfig::new(
             w.rp.id,
             pinc_security::ConnId::new(b"respond0").unwrap(),
             pinc_security::AlpnList::new(&[ALPN]).unwrap(),
         );
+        cfg.early_data = true;
         let mut hello = vec![0u8; MAX_MESSAGE_LEN];
         let mut reply = vec![0u8; MAX_MESSAGE_LEN];
         let mut env_i = Env {
@@ -380,6 +402,7 @@ fn the_resume_run_allocates_nothing() {
                     prekey: &prekey,
                     peer_has_prekey: false,
                     ticket: Some(ticket),
+                    early_data: true,
                     credit: pinc_security::CreditRecord::NONE,
                 },
             )
@@ -656,6 +679,7 @@ fn the_ticket_key_is_bound_to_the_remembered_credit_record() {
                     prekey: &prekey,
                     peer_has_prekey: false,
                     ticket: Some(ticket),
+                    early_data: true,
                     credit: CreditRecord::NONE,
                 },
             )
@@ -665,4 +689,14 @@ fn the_ticket_key_is_bound_to_the_remembered_credit_record() {
         let out = w.run(&mut ini, &mut rsp, None);
         assert_eq!(out.types()[..2], [6, 8], "the binder does not verify: reject");
     });
+}
+
+#[test]
+fn a_responder_takes_no_early_data_unless_told_to() {
+    let cfg = pinc_security::ResponderConfig::new(
+        world().rp.id,
+        pinc_security::ConnId::new(b"respond0").unwrap(),
+        pinc_security::AlpnList::new(&[ALPN]).unwrap(),
+    );
+    assert!(!cfg.early_data);
 }

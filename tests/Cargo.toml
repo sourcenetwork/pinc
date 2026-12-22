@@ -233,6 +233,10 @@ name = "transport_early_resend"
 path = "transport_early_resend.rs"
 
 [[test]]
+name = "transport_early_off"
+path = "transport_early_off.rs"
+
+[[test]]
 name = "transport_handshake"
 path = "transport_handshake.rs"
 
@@ -687,6 +691,10 @@ path = "pinc_dial_failure.rs"
 [[test]]
 name = "pinc_answered"
 path = "pinc_answered.rs"
+
+[[test]]
+name = "pinc_early_data"
+path = "pinc_early_data.rs"
 
 [[test]]
 name = "pinc_per_core"

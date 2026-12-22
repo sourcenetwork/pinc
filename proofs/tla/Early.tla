@@ -11,7 +11,8 @@
 (*    arrival, and only while the connection is handshaking (Bound,        *)
 (*    Order, Phase);                                                       *)
 (*  - only the documented packets are held: a 0-RTT packet on a server     *)
-(*    only, in a handshake (Kinds, HoldRight, Refused);                    *)
+(*    that takes early data only, in a handshake (Kinds, HoldRight,        *)
+(*    Refused);                                                            *)
 (*  - when the buffer is full the packet that arrives is refused and the   *)
 (*    packets held stay: the newest is lost, not the oldest (FullRefuses); *)
 (*  - an eligible packet is held exactly when the buffer has a place and   *)
@@ -36,7 +37,8 @@
 (* RULE picks the rule: "code" is what the code does; the witnesses give   *)
 (* a wrong one each and the matching property fails: "oldest" (a full      *)
 (* buffer loses the oldest packet, not the new one: FullRefuses),          *)
-(* "anyphase" (a client keeps 0-RTT packets too: Kinds), "noclear" (the    *)
+(* "anyphase" (a side that takes no early data, a client or a server that  *)
+(* left it off, keeps 0-RTT packets too: Kinds), "noclear" (the            *)
 (* close keeps the buffer: Phase), "redrain" (the drain leaves the packets *)
 (* in the buffer: Drain), "ampopen" (a packet counts only when it opens:   *)
 (* Amp) and "anyframe" (the rule before #295: a 0-RTT packet that opens is *)
@@ -50,7 +52,7 @@ vars == <<c, prev, lst, nid, held, att>>
 
 INSTANCE EarlyOps
 
-Init == /\ \E cl \in BOOLEAN : c = Early0(cl)
+Init == /\ \E takes \in BOOLEAN : c = Early0(takes)
         /\ prev = c /\ lst = [op |-> "init"] /\ nid = 0 /\ held = {} /\ att = 0
 
 Pkts == {[kind |-> k, fate |-> f] : k \in {"z", "s"}, f \in {"open", "fail", "close"}}
@@ -58,7 +60,7 @@ Pkts == {[kind |-> k, fate |-> f] : k \in {"z", "s"}, f \in {"open", "fail", "cl
 
 RecvStep == \E q \in Pkts, room \in BOOLEAN, dlen \in 1..2 :
     LET p == [id |-> nid + 1, kind |-> q.kind, fate |-> q.fate]
-        base == IF RULE = "anyphase" /\ p.kind = "z" /\ c.client /\ c.ph = "hs" /\ ~c.er
+        base == IF RULE = "anyphase" /\ p.kind = "z" /\ ~c.takes /\ c.ph = "hs" /\ ~c.er
                 THEN HoldPkt([c EXCEPT !.rx = c.rx + dlen], CAP, room, p)
                 ELSE Recv(c, CAP, room, p, dlen)
         x == IF RULE = "oldest" /\ base.out = "full" /\ room /\ Len(c.q) = CAP
@@ -78,7 +80,7 @@ RecvStep == \E q \in Pkts, room \in BOOLEAN, dlen \in 1..2 :
 \* to the count of bytes received, which Amp checks either way
 RecvStepQuick == \E q \in Pkts, room \in BOOLEAN, dlen \in {1} :
     LET p == [id |-> nid + 1, kind |-> q.kind, fate |-> q.fate]
-        base == IF RULE = "anyphase" /\ p.kind = "z" /\ c.client /\ c.ph = "hs" /\ ~c.er
+        base == IF RULE = "anyphase" /\ p.kind = "z" /\ ~c.takes /\ c.ph = "hs" /\ ~c.er
                 THEN HoldPkt([c EXCEPT !.rx = c.rx + dlen], CAP, room, p)
                 ELSE Recv(c, CAP, room, p, dlen)
         x == IF RULE = "oldest" /\ base.out = "full" /\ room /\ Len(c.q) = CAP
@@ -94,7 +96,7 @@ RecvStepQuick == \E q \in Pkts, room \in BOOLEAN, dlen \in {1} :
        /\ held' = IF x.out = "held" THEN held \cup {p.id} ELSE held
        /\ att' = IF x.out \in {"held", "full"} THEN att + 1 ELSE att
 
-KeysStep == /\ ~c.client /\ c.ph = "hs" /\ ~c.er
+KeysStep == /\ c.takes /\ c.ph = "hs" /\ ~c.er
             /\ c' = EarlyKeys(c) /\ prev' = c /\ lst' = [op |-> "keys"]
             /\ UNCHANGED <<nid, held, att>>
 
@@ -119,7 +121,7 @@ Prefix(s, t) == Len(s) <= Len(t) /\ \A i \in DOMAIN s : s[i] = t[i]
 Bound == Len(c.q) <= CAP
 Order == IsIncreasing(Ids(c.q)) /\ \A i \in DOMAIN c.q : c.q[i].id \in held
 Phase == (c.q # <<>> => c.ph = "hs") /\ (c.ph = "closed" => c.q = <<>>)
-Kinds == \A i \in DOMAIN c.q : c.q[i].kind = "z" => ~c.client
+Kinds == \A i \in DOMAIN c.q : c.q[i].kind = "z" => c.takes
 HoldCount == c.nb + c.nd = att
 
 RecvPre == [prev EXCEPT !.rx = prev.rx + lst.dlen]

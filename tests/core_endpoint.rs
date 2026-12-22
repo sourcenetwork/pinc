@@ -229,7 +229,7 @@ fn a_wide_interface_on_a_fast_path_carries_jumbo_datagrams_from_both_ends() {
 fn a_restart_keeps_tickets_and_round_trips_and_the_first_dial_resumes_with_early_data() {
     big_stack(|| {
         let mut net = CoreNet::new(10 * MS_NS);
-        let (a, b) = (net.add(1), net.add(2));
+        let (a, b) = (net.add_with_early_data(1), net.add_with_early_data(2));
         let (sa, _) = net.connect_pair(a, b, ALPN_A, Role::Other);
         net.run_for(SEC_NS);
         assert!(!net.nodes[a].ep.tickets().is_empty(), "no ticket received");
@@ -249,7 +249,7 @@ fn a_restart_keeps_tickets_and_round_trips_and_the_first_dial_resumes_with_early
             .unwrap();
         net.run_for(SEC_NS);
         let addr = net.nodes[a].addr;
-        net.nodes[a] = TNode::new(1, addr, net.now);
+        net.nodes[a] = TNode::with_early_data(1, addr, net.now);
         assert!(net.nodes[a].ep.tickets().is_empty());
         let bad = [&state[..state.len() - 1], &[9u8][..]];
         assert_eq!(

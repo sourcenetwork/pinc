@@ -163,7 +163,7 @@ fn dgram_size_traces() {
             }
         };
         for (i, len) in [0usize, 100, 1200, 4000].into_iter().enumerate() {
-            let mut w = World::new(IdentityAlg::Ed25519);
+            let mut w = World::early(IdentityAlg::Ed25519);
             w.cfg.flight_split = true;
             w.cfg.probe_mtu = false;
             run(
@@ -180,7 +180,7 @@ fn dgram_size_traces() {
             })
             .enumerate()
         {
-            let mut w = World::new(IdentityAlg::Ed25519);
+            let mut w = World::early(IdentityAlg::Ed25519);
             w.cfg.flight_split = split;
             w.cfg.probe_mtu = true;
             run(
@@ -212,7 +212,7 @@ fn dgram_size_traces() {
             let mut rng = SplitMix64::new(s);
             let mtu = [1200u16, 1280, 1420, 1500, 9000][(rng.next_u64() % 5) as usize];
             let v6 = rng.next_u64() % 2 == 1;
-            let mut w = World::new(IdentityAlg::Ed25519);
+            let mut w = World::early(IdentityAlg::Ed25519);
             w.cfg.flight_split = rng.next_u64() % 2 == 1;
             w.cfg.probe_mtu = rng.next_u64() % 2 == 1;
             let len = [0usize, 1, 30, 1088, 1303, 9000][(rng.next_u64() % 6) as usize];

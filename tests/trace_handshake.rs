@@ -155,6 +155,7 @@ fn handshake_traces() {
             r#""mode":"short""#,
             r#""peer":"A""#,
             r#""evs":["early","est"]"#,
+            r#""evs":["est"],"early":-1,"peer":"I","resumed":true"#,
             r#""evs":["rejected"]"#,
             r#""res":"fatal""#,
             r#""imal":true"#,

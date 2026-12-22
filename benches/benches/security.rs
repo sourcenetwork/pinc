@@ -109,15 +109,18 @@ impl Rig {
                 prekey: &prekey,
                 peer_has_prekey: short,
                 ticket,
+                early_data: true,
                 credit: CreditRecord::NONE,
             },
         )
         .unwrap();
-        let mut r = Responder::new(ResponderConfig::new(
+        let mut cfg = ResponderConfig::new(
             *r_id,
             ConnId::new(b"respond0").unwrap(),
             AlpnList::new(&[ALPN]).unwrap(),
-        ));
+        );
+        cfg.early_data = true;
+        let mut r = Responder::new(cfg);
         let soft_i = SoftKeys {
             signer: Some((KeyHandle(1), &*i_kp)),
             prekeys: Some(&*prekeys),
