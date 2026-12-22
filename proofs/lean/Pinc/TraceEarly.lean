@@ -20,7 +20,7 @@ open Pinc.Json Pinc.TransportEarly
 def isTag (t : String) : Bool := t == "txea" || t == "txeb"
 
 structure W where
-  c : C := { client := false }
+  c : C := { takes := true }
   cap : Nat := 0
 
 def phase (n : Nat) : Ph := if n = 0 then .hs else if n = 1 then .up else .closed
@@ -65,7 +65,7 @@ def replayEvent (j : J) (w : W) (idx : Nat) : Except String W := do
   if t == "txea" then
     match op with
     | "init" =>
-      let c : C := { client := false }
+      let c : C := { takes := true }
       sameA c j
       pure { c, cap := ← natF j "cap" }
     | "push" =>
@@ -86,7 +86,7 @@ def replayEvent (j : J) (w : W) (idx : Nat) : Except String W := do
     match op with
     | "init" =>
       let v ← field j "v"
-      let c : C := { client := ← boolF j "client", rx := ← natF v "rx" }
+      let c : C := { takes := ← boolF j "takes", rx := ← natF v "rx" }
       sameB c j
       pure { c, cap := ← natF j "cap" }
     | "rx" =>
@@ -98,7 +98,7 @@ def replayEvent (j : J) (w : W) (idx : Nat) : Except String W := do
       sameB c2 j
       pure { w with c := c2 }
     | "hello" =>
-      check (w.c.ph == .hs && !w.c.client) "hello: not a server in its handshake"
+      check (w.c.ph == .hs && w.c.takes) "hello: not a server in its handshake that takes early data"
       let (c1, _) := established (earlyKeys { w.c with rx := w.c.rx + (← natF j "dlen") })
       sameB c1 j
       pure { w with c := c1 }

@@ -41,6 +41,7 @@ use pinc_transport::conn::{
     ClientParams, CloseReason, Config, Connection, Drop, Event, Lent, PathId, PathInfo, Resources, ServerParams,
     Tables, Transmit,
 };
+use pinc_transport::packet::{LongHeader, LongType};
 use pinc_transport::recovery::LossEstimate;
 use pinc_transport::stream::pool::BufferPool;
 use pinc_transport::stream::spill::SpillArena;
@@ -457,6 +458,12 @@ impl World {
     pub fn new(alg: IdentityAlg) -> Self {
         Self::with_aead(alg, true)
     }
+    /// A world whose both sides take part in 0-RTT: a resumed client sends its data with the Hello.
+    pub fn early(alg: IdentityAlg) -> Self {
+        let mut w = Self::new(alg);
+        w.cfg.early_data = true;
+        w
+    }
     pub fn with_aead(alg: IdentityAlg, hw: bool) -> Self {
         let cfg = Config::new();
         Self {
@@ -805,6 +812,16 @@ impl<'a, 'b, const C: usize, const F: usize> Net<'a, 'b, C, F> {
     pub fn connect(&mut self, deadline: u64) -> bool {
         self.run(deadline, |n| n.a.conn.is_connected() && n.b.conn.is_connected())
     }
+}
+
+/// The types of the long packets in a datagram, in order: a short packet, always the last of its datagram, ends the list.
+pub fn long_types(mut datagram: &[u8]) -> Vec<LongType> {
+    let mut types = Vec::new();
+    while let Ok((header, len)) = LongHeader::parse(datagram) {
+        types.push(header.ty);
+        datagram = &datagram[len + header.body_len..];
+    }
+    types
 }
 
 /// Deterministic bytes.

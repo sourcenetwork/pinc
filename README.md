@@ -123,7 +123,7 @@ and close run on 1 MiB of stack and fail on 512 KiB. `Limits::wasm()` is the pre
 | `pinc-dag` | content-addressed blocks and CIDs, value roots, range proofs | yes, heap-free | built, proven |
 | `pinc-crypto` | RustCrypto primitives behind one `Provider`: AEADs, X25519, ML-KEM-768, four identity algorithms, BLAKE3 | yes | built; proven except the items [being closed](https://github.com/sourcenetwork/pinc/blob/master/docs/proofs/closing.md) |
 | `pinc-keystore` | long-term keys behind a `KeyStore` trait; a software store and a pure-Rust TPM 2.0 store (`hwenc`) | yes, with an allocator (the TPM store needs `std`) | built; proven except the TPM store under pressure and the items [being closed](https://github.com/sourcenetwork/pinc/blob/master/docs/proofs/closing.md) |
-| `pinc-security` | hybrid post-quantum handshake, resumption with 0-RTT, key schedule, packet protection, key roll | yes | built, proven |
+| `pinc-security` | hybrid post-quantum handshake, resumption with opt-in 0-RTT, key schedule, packet protection, key roll | yes | built, proven |
 | `pinc-transport` | PINCER: streams, datagrams, flow and congestion control, loss recovery, pacing, path MTU, migration | yes | built; proven except the items [being closed](https://github.com/sourcenetwork/pinc/blob/master/docs/proofs/closing.md) |
 | `pinc-core` | the SANS-IO endpoint: host interface, protocol dispatch, commands, events, queries | yes | built; proven except the items [being closed](https://github.com/sourcenetwork/pinc/blob/master/docs/proofs/closing.md) |
 | `pinc-node` | the endpoint, the connectivity client and every layer composed over real sessions | yes | built; proven except the items [being closed](https://github.com/sourcenetwork/pinc/blob/master/docs/proofs/closing.md) |

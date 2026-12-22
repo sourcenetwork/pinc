@@ -625,7 +625,7 @@ fn a_deny_after_a_lapsed_answer_closes_the_allowed_session() {
 fn a_session_the_host_closes_when_it_is_reported_names_nothing_after_its_closed() {
     big_stack(|| {
         let mut net = CoreNet::new(FAST);
-        let (a, b) = (net.add(1), net.add(2));
+        let (a, b) = (net.add_with_early_data(1), net.add_with_early_data(2));
         let (peer, to, now) = (net.nodes[b].node, net.nodes[b].addr, net.now);
         // A first session leaves the access answer cached at the peer and a ticket at the dialer, then ends.
         let rep = net.nodes[a].connect(now, peer, ALPN_A, to, Role::Other).unwrap();

@@ -153,6 +153,7 @@ fn ends(rng: &mut SplitMix64) -> (End, End) {
             prekey: &prekey,
             peer_has_prekey: false,
             ticket: None,
+            early_data: false,
             credit: CreditRecord::NONE,
         },
     )

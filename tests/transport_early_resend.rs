@@ -25,7 +25,7 @@ const FIRST_RESEND: u64 = 500 * MS;
 /// says which; `k` 0 drops none): when the request was whole at the responder, when its answer was whole at the
 /// client (both from the start of the dial), and the bytes the responder read on the stream.
 fn early_request(from_client: bool, k: u64) -> (u64, u64, Vec<u8>) {
-    let mut w = World::new(IdentityAlg::Ed25519);
+    let mut w = World::early(IdentityAlg::Ed25519);
     let mut tickets = first_session(&mut w);
     let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
     let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -93,7 +93,7 @@ fn a_request_the_responder_already_holds_is_delivered_once_when_it_arrives_again
 #[test]
 fn the_early_data_of_a_dial_nobody_answers_goes_again_once() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let mut tickets = first_session(&mut w);
         let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));

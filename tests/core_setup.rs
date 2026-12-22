@@ -88,7 +88,7 @@ fn first_byte(net: &mut CoreNet, a: usize, b: usize) -> (SessionId, u64) {
 /// One seed: a new session, then a resumed one on the same path.
 fn seed_times(seed: u64, delay: u64) -> (u64, u64) {
     let mut net = CoreNet::new(delay);
-    let (a, b) = (net.add(1), net.add(2));
+    let (a, b) = (net.add_with_early_data(1), net.add_with_early_data(2));
     net.jitter = delay * 6 / 10;
     net.rng = SplitMix64::new(seed);
     let mut drop = SplitMix64::new(seed ^ 0x5555);

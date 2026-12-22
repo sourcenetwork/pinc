@@ -114,10 +114,11 @@ conn_impl! {
         self.streams.on_max_streams(limit);
     }
 
-    /// A dial reported connected before its handshake ran: let the application open streams and queue data now, though
-    /// the peer's limits are not known. Nothing leaves before the keys exist; once the peer's record arrives, a stream
-    /// within its stream limit goes out and one past it waits for credit, in the order the streams were opened. Each
-    /// stream may queue what the smallest window a record can state (one 16 KiB unit) allows until the record arrives.
+    /// A dial reported connected before its handshake ran, or a resumed one with early data off: let the application
+    /// open streams and queue data now, though the peer's limits are not known. Nothing leaves before the keys exist;
+    /// once the peer's record arrives, a stream within its stream limit goes out and one past it waits for credit, in
+    /// the order the streams were opened. Each stream may queue what the smallest window a record can state (one 16 KiB
+    /// unit) allows until the record arrives.
     pub fn allow_early_streams(&mut self) {
         self.streams.set_early(true);
         self.streams.set_peer_limits(&PeerLimits { window: super::hooks::PENDING_WINDOW, max_streams: 0 });

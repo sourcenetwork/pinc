@@ -58,6 +58,7 @@ impl Host {
         let mut drbg = Drbg::new(&[tag ^ 0x5a; 32]);
         let mut cfg = EndpointConfig::new(u64::from(tag) * 0x9E37_79B9);
         cfg.conn.max_gso = 4;
+        cfg.conn.early_data = true;
         let mut ep = Box::new(Endpoint::new(
             now,
             prov,
