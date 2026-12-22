@@ -6,15 +6,15 @@ import Pinc.KeyRoll
 
 The Lean half of the trace validation of `Roll`, `Rekey`, `PacketKey`, `roll_secret` (through the keys) and `due`: it
 reads the `kr` events written by the Rust test `trace_keyroll` and replays every one through the functions the
-theorems of `Pinc.KeyRoll` and `Pinc.Record` are about (`Roll.start`, `Roll.onRequest`, `Roll.onAnswer`,
+theorems of `Pinc.KeyRoll` and `Pinc.Record` are about (`Roll.start`, `Roll.onRequestAs`, `Roll.onAnswer`,
 `Record.sealK`, `Record.openK`, `Record.rolled`, `KeyRoll.due`, `Rekey.encode`, `Rekey.decode`). It is the port of
 `proofs/tla/TraceKeyRoll.tla`.
 
-A run (`begin`) starts two machines, a dialer and an acceptor, and four packet keys. A share, a Diffie-Hellman value
-and a sealed packet are recorded as ids. The replay keeps an oracle per kind, a bijection between ids and the
-symbolic terms of the model: a share is `pub a` of an atom, the Diffie-Hellman value of two atoms is `Dh` (the
-unordered pair), a sealed packet is the pair of the key's secret and its packet number. An id met first as an input
-is a share the attacker made; equal ids must be equal terms and equal terms equal ids. So the two sides of a roll
+A run (`begin`) starts two machines, a dialer and an acceptor, and four packet keys. A body (called share), an
+identifier, the value of a roll and a sealed packet are recorded as ids. The replay keeps an oracle per kind, a bijection between ids and the
+symbolic terms of the model: a body is `pub a` of an atom, the identifier of a request is `id` of its body, the value
+of two atoms is `Exch` (the unordered pairs) with the request bound in, a sealed packet is the pair of the key's secret and its packet number. An id met first as an input
+is a body the attacker made; equal ids must be equal terms and equal terms equal ids. So the two sides of a roll
 hold the same value, and a packet opens, exactly when the terms say it does.
 -/
 
@@ -50,7 +50,8 @@ def bind {α : Type} [BEq α] (o : List (α × Int)) (t : α) (id : Int) : Excep
 
 def idOf {α : Type} [BEq α] (o : List (α × Int)) (t : α) : Option Int := (o.find? (·.1 == t)).map (·.2)
 
-/-- An input share: a known id is its term; a new id is a share the attacker made (node 99). -/
+/-- An input body: a known id is its term; a new id is a body the attacker made (node 99); `zero`: one that gives no
+secret, a weak X25519 value or an ML-KEM key that is not one. -/
 def inShare (o : List (T × Int)) (id : Int) (zero : Bool) : T :=
   match o.find? (·.2 == id) with
   | some p => p.1
@@ -124,18 +125,18 @@ def replayEvent (j : J) (st : KState) : Except String KState := do
     let fr := freshAtom r n
     let (r1, out) := r.rolls[n]!.start (some fr)
     let res ← strF j "res"
-    let (som, ctr) ← match out with
+    let (som, eom, ctr) ← match out with
       | .ok m =>
         check (res == "ok") s!"start: model ok, code {res}"
-        pure (← bind r.sOm m.share (← intF j "share"), r.ctr[n]! + 1)
+        pure (← bind r.sOm m.share (← intF j "share"), ← bind r.eOm (.id m.share) (← intF j "echo"), r.ctr[n]! + 1)
       | .error e =>
         check (res == failName e) s!"start: model {failName e}, code {res}"
-        check ((← intF j "share") == -1) "start: share of a refusal"
-        pure (r.sOm, r.ctr[n]!)
+        check ((← intF j "share") == -1 && (← intF j "echo") == -1) "start: share of a refusal"
+        pure (r.sOm, r.eOm, r.ctr[n]!)
     check ((← intF j "pend") == pendId r1 som) s!"start: pending"
     check ((← boolF j "idle") == r1.isIdle) "start: idle"
     check ((← natF j "rolls") == r1.rolls) "start: rolls"
-    pure { r := some { setRoll r n r1 with sOm := som, ctr := r.ctr.set! n ctr } }
+    pure { r := some { setRoll r n r1 with sOm := som, eOm := eom, ctr := r.ctr.set! n ctr } }
   | "onreq" =>
     let r ← getRun st j
     let n ← natF j "n"
@@ -147,14 +148,21 @@ def replayEvent (j : J) (st : KState) : Except String KState := do
     let som1 ← bind r.sOm sh sid
     let m : Msg := ⟨ans, sh, 0, .junk, .junk⟩
     let spn ← natF j "spn"
-    let (r1, out) := r.rolls[n]!.onRequest m spn (some (freshAtom r n))
+    -- `idok`: the identifier the request carries is the hash of its body
+    let idok ← boolF j "idok"
+    let eid ← intF j "echo"
+    let to := if idok then T.id sh else inEcho r.eOm eid
+    check (idok == (to == T.id sh)) "onreq: identifier"
+    let eom1 ← if idok && sh != .junk then bind r.eOm to eid else pure r.eOm
+    let (r1, out) := r.rolls[n]!.onRequestAs m to spn (some (freshAtom r n))
     let res ← strF j "res"
-    let drew := !(ans || r.rolls[n]!.isDup m || (!r.rolls[n]!.isIdle && r.rolls[n]!.dialer))
+    let known := match r.rolls[n]!.last with | some (l, _) => T.id l == to | none => false
+    let drew := !(ans || known || !idok || (!r.rolls[n]!.isIdle && r.rolls[n]!.dialer))
     let (som, dom, eom) ← match out with
       | .ok (a, dh) =>
         check (res == "ok") s!"onreq: model ok, code {res}"
         let som2 ← bind som1 a.share (← intF j "oans")
-        let eom ← bind r.eOm a.to (← intF j "oecho")
+        let eom ← bind eom1 a.to (← intF j "oecho")
         check ((← natF j "ospn") == a.spn) "onreq: answer switch number"
         match dh with
         | some d => pure (som2, ← bind r.dOm d (← intF j "dh"), eom)
@@ -165,7 +173,7 @@ def replayEvent (j : J) (st : KState) : Except String KState := do
         check (res == failName e) s!"onreq: model {failName e}, code {res}"
         check ((← intF j "oans") == -1 && (← intF j "oecho") == -1 && (← natF j "ospn") == 0 && (← intF j "dh") == -1)
           "onreq: refusal output"
-        pure (som1, r.dOm, r.eOm)
+        pure (som1, r.dOm, eom1)
     check ((← intF j "pend") == pendId r1 som) "onreq: pending"
     check ((← boolF j "idle") == r1.isIdle) "onreq: idle"
     check ((← natF j "rolls") == r1.rolls) "onreq: rolls"
@@ -243,7 +251,8 @@ def replayEvent (j : J) (st : KState) : Except String KState := do
     check (limitReached sk == (← boolF j "lrs") && limitReached rk == (← boolF j "lrr")) "due: limit_reached"
     pure st
   | "enc" =>
-    let m : Rekey := ⟨← boolF j "ans", ← natList (← field j "share"), ← natList (← field j "echo"), ← limbsVal (← field j "sl")⟩
+    let m : Rekey := ⟨← boolF j "ans", ← boolF j "snd", ← natList (← field j "id"), ← limbsVal (← field j "sl"),
+      ← natList (← field j "half")⟩
     let res ← strF j "res"
     match m.encode with
     | some bs =>
@@ -257,8 +266,8 @@ def replayEvent (j : J) (st : KState) : Except String KState := do
     match Rekey.decode bytes with
     | .ok m =>
       check (res == "ok") "dec: model ok, code refused"
-      check (m.answer == (← boolF j "ans") && m.share == (← natList (← field j "share")) &&
-        m.echo == (← natList (← field j "echo")) && m.switchPn == (← limbsVal (← field j "sl"))) "dec: message"
+      check (m.answer == (← boolF j "ans") && m.second == (← boolF j "snd") &&
+        m.id == (← natList (← field j "id")) && m.half == (← natList (← field j "half")) && m.switchPn == (← limbsVal (← field j "sl"))) "dec: message"
     | .error e =>
       let name := match e with | .kind => "kind" | .trailing => "trailing" | _ => "other"
       check (res == name) s!"dec: model {name}, code {res}"

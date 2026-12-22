@@ -328,8 +328,9 @@ pub(crate) fn seal_id_sig<P: Provider>(
     seal_handshake(p, aead, secret, th, sealed, plain_len)
 }
 
-/// The next secret of a traffic direction after a key roll: `expand(extract(secret, dh), "key roll")`. The fresh
-/// Diffie-Hellman value `dh` enters the extraction, so a party that holds only the old `secret` cannot compute it.
-pub fn roll_secret(secret: &Secret<32>, dh: &Secret<32>) -> Secret<32> {
-    derive(&chain(secret, dh.expose()), labels::KEY_ROLL, &[])
+/// The next secret of a traffic direction after a key roll: `expand(extract(secret, fresh), "key roll")`. The
+/// value `fresh` of the roll's exchange enters the extraction, so a party that holds only the old `secret` cannot
+/// compute it.
+pub fn roll_secret(secret: &Secret<32>, fresh: &Secret<32>) -> Secret<32> {
+    derive(&chain(secret, fresh.expose()), labels::KEY_ROLL, &[])
 }

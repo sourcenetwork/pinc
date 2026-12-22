@@ -28,13 +28,26 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use pinc_crypto::transcript::trace;
-use pinc_crypto::{IdentityAlg, Secret};
+use pinc_crypto::{Drbg, IdentityAlg, Secret, Software};
 use pinc_dtn::custody::CustodyAck;
 use pinc_dtn::hlc::Hlc;
-use pinc_security::keyroll::request_id;
-use pinc_security::{prekey_hash, sub_session_secret};
+use pinc_security::keyroll::{ANSWER_LEN, REQUEST_LEN};
+use pinc_security::{Env, Roll, prekey_hash, sub_session_secret};
 
 use sec_common::{ALPN, World, big_stack};
+
+/// A key roll: the identifier of a request, then the hash of the request and its answer.
+fn roll() {
+    let (mut drbg, mut request, mut answer) = (Drbg::new(&[7u8; 32]), [0u8; REQUEST_LEN], [0u8; ANSWER_LEN]);
+    let mut env = Env {
+        provider: &Software,
+        now: 0,
+        drbg: &mut drbg,
+    };
+    let asked = Roll::new(true).start(&mut env, &mut request).unwrap();
+    let answered = Roll::new(false).on_request(&mut env, &asked, &request, 1, &mut answer);
+    assert!(answered.unwrap().fresh.is_some());
+}
 
 /// Drive every kind of transcript of the workspace once or more.
 fn drive() {
@@ -53,7 +66,7 @@ fn drive() {
     }
     let parent = Secret::new([5u8; 32]);
     let _ = sub_session_secret(&parent, ALPN, b"client", b"server");
-    let _ = request_id(&[7u8; 32]);
+    roll();
     let _ = prekey_hash(&[9u8; 1184]);
     for (i, alg) in dtn_common::ALGS.into_iter().enumerate() {
         let sender = dtn_common::keypair(alg, 100 + i as u64);

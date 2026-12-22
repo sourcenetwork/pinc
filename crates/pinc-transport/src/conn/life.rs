@@ -265,6 +265,7 @@ conn_impl! {
         self.dgrams.clear(&mut self.pool);
         self.ext.clear(&mut self.pool);
         self.ctl.release_ext(&mut self.pool);
+        self.keys.release_bodies(&mut self.pool);
         self.early.clear(&mut self.pool);
     }
 

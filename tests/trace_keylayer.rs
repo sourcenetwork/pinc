@@ -34,9 +34,9 @@
 use std::collections::HashMap;
 
 use pinc_crypto::IdentityAlg;
-use pinc_security::Rekey;
+use pinc_security::RollMessage;
 use pinc_tests::*;
-use pinc_transport::conn::{KeyEvent, KeysView, Slot};
+use pinc_transport::conn::{KeyEvent, KeysView, Note, Slot};
 
 const TIME_LIMIT: u64 = (1 << 31) - 1;
 
@@ -45,8 +45,9 @@ const TIME_LIMIT: u64 = (1 << 31) - 1;
 struct Ids(HashMap<(u8, Vec<u8>), i64>);
 
 const K_KEY: u8 = 1;
-const K_SHARE: u8 = 2;
+const K_REQUEST: u8 = 2;
 const K_ECHO: u8 = 3;
+const K_ANSWER: u8 = 4;
 
 impl Ids {
     fn id(&mut self, kind: u8, bytes: &[u8]) -> i64 {
@@ -68,7 +69,7 @@ struct SentInfo {
     pn: u64,
     phase: bool,
     key: u64,
-    rekey: Option<Rekey>,
+    rekey: Option<Note>,
 }
 
 struct Emit<'t> {
@@ -86,12 +87,18 @@ impl Emit<'_> {
         rel
     }
 
-    fn msg(&mut self, prefix: &str, m: Option<&Rekey>) -> String {
+    /// The id of the public body of a message. The connection shows the identifier of a request, not the bodies; an
+    /// identifier names one request, and a request has one answer, so it serves for both.
+    fn body(&mut self, m: &RollMessage) -> i64 {
+        self.ids.id(if m.answer { K_ANSWER } else { K_REQUEST }, &m.id)
+    }
+
+    fn msg(&mut self, prefix: &str, m: Option<&RollMessage>) -> String {
         match m {
             None => format!(r#""{prefix}k":0,"{prefix}sh":-1,"{prefix}to":-1,"{prefix}spn":0"#),
             Some(r) => {
-                let sh = self.ids.id(K_SHARE, &r.share);
-                let to = if r.answer { self.ids.id(K_ECHO, &r.echo) } else { -1 };
+                let sh = self.body(r);
+                let to = if r.answer { self.ids.id(K_ECHO, &r.id) } else { -1 };
                 format!(
                     r#""{prefix}k":{},"{prefix}sh":{sh},"{prefix}to":{to},"{prefix}spn":{}"#,
                     if r.answer { 2 } else { 1 },
@@ -99,6 +106,15 @@ impl Emit<'_> {
                 )
             }
         }
+    }
+
+    /// The message of a packet and which half of it the packet carries (0 the first, 1 the second).
+    fn note(&mut self, n: Option<&Note>) -> String {
+        format!(
+            r#"{},"mhalf":{}"#,
+            self.msg("m", n.map(|n| &n.message)),
+            u8::from(n.is_some_and(|n| n.second))
+        )
     }
 
     fn opt_key(&mut self, fp: Option<u64>) -> i64 {
@@ -111,10 +127,11 @@ impl Emit<'_> {
         let cur = self.ids.key(v.recv_key);
         let (prev, prev_dl) = v.prev.map_or((-1, 0), |(k, dl)| (self.ids.key(k), self.t(dl)));
         let (next, floor) = v.next.map_or((-1, 0), |(k, fl)| (self.ids.key(k), fl));
-        let pend = v.pending.as_ref().map_or(-1, |r| self.ids.id(K_SHARE, &r.share));
-        let (last, last_sh) = v.last.as_ref().map_or((-1, -1), |(sh, a)| {
-            (self.ids.id(K_SHARE, sh), self.ids.id(K_SHARE, &a.share))
-        });
+        let pend = v.pending.as_ref().map_or(-1, |r| self.body(r));
+        let (last, last_sh) = v
+            .last
+            .as_ref()
+            .map_or((-1, -1), |a| (self.ids.id(K_REQUEST, &a.id), self.body(a)));
         let out = self.msg("o", v.out.as_ref());
         let lans = self.msg("l", v.last_answer.as_ref());
         let req_at = v.request_at.map_or(-1, |t| i64::try_from(self.t(t)).unwrap());
@@ -265,7 +282,7 @@ fn emit(em: &mut Emit<'_>, l: &Logged, delivered: Option<(usize, bool)>, sent: &
         } => {
             let t = em.t(*now);
             let k = em.ids.key(*key);
-            let m = em.msg("m", rekey.as_ref());
+            let m = em.note(rekey.as_ref());
             let v = post_json(em, l);
             em.line(&format!(
                 r#"{{"t":"kl","op":"send","run":{run},"n":{n},"now":{t},"pto":{pto},"pn":{pn},"ph":{},"key":{k},{m},{v}}}"#,
@@ -300,8 +317,10 @@ fn emit(em: &mut Emit<'_>, l: &Logged, delivered: Option<(usize, bool)>, sent: &
                 "the phase bit read is the one on the wire"
             );
             assert!(!(forged && *opened), "a packet with a flipped phase bit opened");
+            let whole = rekey.is_some_and(|n| n.whole);
             if *opened && !*dup {
-                assert_eq!(rekey, &info.rekey, "the message acted on is the one the packet carried");
+                let read = rekey.map(|n| Note { whole: false, ..n });
+                assert_eq!(read, info.rekey, "the message read is the one the packet carried");
             }
             if *dup || !*opened {
                 assert!(rekey.is_none());
@@ -312,15 +331,16 @@ fn emit(em: &mut Emit<'_>, l: &Logged, delivered: Option<(usize, bool)>, sent: &
                 Some(Slot::Next) => 2,
                 None => 3,
             };
-            let m = em.msg("m", info.rekey.as_ref());
+            let m = em.note(info.rekey.as_ref());
             let v = post_json(em, l);
             em.line(&format!(
-                r#"{{"t":"kl","op":"recv","run":{run},"n":{n},"now":{t},"pto":{pto},"pn":{pn},"ph":{},"key":{k},"forged":{},"slot":{slot},"opened":{},"dup":{},"promoted":{},{m},{v}}}"#,
+                r#"{{"t":"kl","op":"recv","run":{run},"n":{n},"now":{t},"pto":{pto},"pn":{pn},"ph":{},"key":{k},"forged":{},"slot":{slot},"opened":{},"dup":{},"promoted":{},"whole":{},{m},{v}}}"#,
                 b(info.phase),
                 b(forged),
                 b(*opened),
                 b(*dup),
-                b(*promoted)
+                b(*promoted),
+                b(whole)
             ));
         }
         KeyEvent::AnswerRequeued => {
@@ -356,6 +376,7 @@ fn key_layer_runs_match_the_models() {
         assert!(out.contains(r#""promoted":true"#), "no key was promoted");
         assert!(out.contains(r#""slot":1"#), "no packet opened under the previous key");
         assert!(out.contains(r#""forged":true"#), "no forged packet");
+        assert!(out.contains(r#""whole":true"#), "no message was put together");
         if let Ok(dir) = std::env::var("PINC_TRACE_DIR") {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(std::path::Path::new(&dir).join("keylayer.ndjson"), &out).unwrap();

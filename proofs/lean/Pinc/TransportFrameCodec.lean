@@ -15,7 +15,7 @@ For every frame type of `Frame::decode` and `Frame::write` (the model of `Transp
   is written as 0 is accepted, and `write` never sets the OFF bit for offset 0 (`offBytes`, accepted by
   `decode_offBytes`). So a frame has one accepted encoding, and a STREAM frame at offset 0 has two. A varint that
   is not minimal, a type below `0x40` that is not assigned (`decode_unknown`), an ACK beyond the range cap or with
-  a range below packet number 0, a stream end beyond 2^62 - 1, a REKEY kind above 1 and a ticket count above 4 are
+  a range below packet number 0, a stream end beyond 2^62 - 1, an unknown REKEY kind and a ticket count above 4 are
   refused. The frame returned is a value `write` accepts (`Frame.Good`).
 * **Progress** (`decode_progress`): a decoded frame takes at least one byte, so `FrameIter` ends
   (`iterFuel_enough`), and a payload made of encodings yields its frames in order with no error (`frames_bytes`).
@@ -310,17 +310,19 @@ theorem decode_bytes (f : Frame) (hg : f.Good) (rest : List Nat) (hsep : f.Sep r
     | false =>
       have hlen := hwf.2 rfl
       simp [decode, decodeBody, Frame.bytes, Frame.puts, flat, enc_small, rdVarint_byte, rdLP_enc hlen]
-  | rekey a sh echo spn =>
+  | rekey a sec id spn half =>
     obtain ⟨h1, _, h2, _, h3⟩ := hwf
     have l1 := hv spn (by simp [Frame.varintFields])
     cases a with
     | true =>
-      simp [decode, decodeBody, Frame.bytes, Frame.puts, flat, enc_small, rdVarint_byte, rdRekey, rdBytes_cons1,
-        rdBytes_app h1, rdBytes_app h2, rdV_enc l1]
+      cases sec <;>
+        simp [decode, decodeBody, Frame.bytes, Frame.puts, flat, enc_small, rdVarint_byte, rdRekey, rdBytes_cons1,
+          rdBytes_app h1, rdBytes_app h2, rdV_enc l1]
     | false =>
-      obtain ⟨rfl, rfl⟩ := h3 rfl
-      simp [decode, decodeBody, Frame.bytes, Frame.puts, flat, enc_small, rdVarint_byte, rdRekey, rdBytes_cons1,
-        rdBytes_app h1]
+      obtain rfl := h3 rfl
+      cases sec <;>
+        simp [decode, decodeBody, Frame.bytes, Frame.puts, flat, enc_small, rdVarint_byte, rdRekey, rdBytes_cons1,
+          rdBytes_app h1, rdBytes_app h2]
   | newTickets es =>
     obtain ⟨h1, h2⟩ := hwf
     have ht := rdTickets_enc rest es h2
@@ -689,33 +691,35 @@ theorem body_inv (t : Nat) (r0 : List Nat) (f : Frame) (r : List Nat) (ht : t < 
     rw [andThen_eq_ok] at h; obtain ⟨k, r1, h1, h⟩ := h
     obtain ⟨rfl, lk, vk, v1⟩ := rdBytes_inv hb h1
     obtain ⟨kb, rfl⟩ := len1 k lk
-    by_cases hk : [kb].headD 0 > 1
-    · rw [if_pos hk] at h; cases h
-    rw [if_neg hk] at h
-    have hk' : ¬ kb > 1 := hk
-    rw [andThen_eq_ok] at h; obtain ⟨sh, r2, h2, h⟩ := h
-    obtain ⟨rfl, ls, vs, v2⟩ := rdBytes_inv v1 h2
-    by_cases hk1 : [kb].headD 0 = 1
-    · rw [if_pos hk1] at h
-      have hk1' : kb = 1 := hk1
-      subst hk1'
+    by_cases hk : [kb].headD 0 < 2 ∨ [kb].headD 0 > 5
+    · rw [ite_eq_left hk] at h; cases h
+    rw [ite_eq_right hk] at h
+    have hk' : ¬ (kb < 2 ∨ kb > 5) := hk
+    rw [andThen_eq_ok] at h; obtain ⟨id, r2, h2, h⟩ := h
+    obtain ⟨rfl, li, vi, v2⟩ := rdBytes_inv v1 h2
+    by_cases hk1 : [kb].headD 0 ≥ 4
+    · rw [ite_eq_left hk1] at h
+      have hk1' : kb ≥ 4 := hk1
       simp only [andThen_eq_ok] at h
-      obtain ⟨echo, r3, h3, spn, r4, h4, h⟩ := h
+      obtain ⟨spn, r3, h3, half, r4, h4, h⟩ := h
       simp only [Except.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      obtain ⟨rfl, le, ve, v3⟩ := rdBytes_inv v2 h3
-      obtain ⟨rfl, lspn, v4⟩ := rdVarint_inv v3 h4
-      exact ⟨good_of _ ⟨ls, vs, le, ve, by simp⟩ (by simp [Frame.varintFields, lspn, h0]) (by simp) (by simp),
-        trivial, v4, Or.inl (by simp [Frame.bytes, Frame.puts, flat, enc_small])⟩
-    · rw [if_neg hk1] at h
-      have hk1' : ¬ kb = 1 := hk1
-      have hz : kb = 0 := by omega
-      subst hz
+      obtain ⟨rfl, lspn, v3⟩ := rdVarint_inv v2 h3
+      obtain ⟨rfl, lh, vh, v4⟩ := rdBytes_inv v3 h4
+      refine ⟨good_of _ ⟨li, vi, lh, vh, by simp⟩ (by simp [Frame.varintFields, lspn, h0]) (by simp) (by simp),
+        trivial, v4, Or.inl ?_⟩
+      have : kb = 4 ∨ kb = 5 := by omega
+      rcases this with rfl | rfl <;> simp [Frame.bytes, Frame.puts, flat, enc_small]
+    · rw [ite_eq_right hk1] at h
+      have hk1' : ¬ kb ≥ 4 := hk1
+      rw [andThen_eq_ok] at h; obtain ⟨half, r3, h3, h⟩ := h
       simp only [Except.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      exact ⟨good_of _ ⟨ls, vs, by simp, valid_replicate 8, fun _ => ⟨rfl, rfl⟩⟩
-        (by simp [Frame.varintFields, h0]) (by simp) (by simp), trivial, v2,
-        Or.inl (by simp [Frame.bytes, Frame.puts, flat, enc_small])⟩
+      obtain ⟨rfl, lh, vh, v3⟩ := rdBytes_inv v2 h3
+      refine ⟨good_of _ ⟨li, vi, lh, vh, fun _ => rfl⟩ (by simp [Frame.varintFields, h0]) (by simp) (by simp),
+        trivial, v3, Or.inl ?_⟩
+      have : kb = 2 ∨ kb = 3 := by omega
+      rcases this with rfl | rfl <;> simp [Frame.bytes, Frame.puts, flat, enc_small]
   rw [if_neg h_t] at h
   by_cases h_t : t = 0x3e
   · -- READY

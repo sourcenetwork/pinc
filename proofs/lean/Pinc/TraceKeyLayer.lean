@@ -1,6 +1,7 @@
 import Pinc.Json
 import Pinc.TraceKeyRoll
 import Pinc.KeyRollSysStep
+import Pinc.RekeyParts
 
 /-!
 # Replay of the key layer traces
@@ -10,6 +11,8 @@ receiving paths that call it, and `Roll` under it), the port of `proofs/tla/Trac
 events written by the Rust test `trace_keylayer` and replays every one through the functions the theorems of
 `Pinc.KeyRollSys` are about: `beginNode` (`roll_tick`), `Node.poll` and the packet number (a packet sealed),
 `Node.afterRecv`, `acts` and `rekeyRx` (a packet received), `requeueUpd` and `reqLostUpd` (loss detection).
+A REKEY message goes in two halves, one in a packet: the replay keeps what each side holds of the message that arrives
+with `Pinc.RekeyParts.take`, and the connection must say the message is whole (and act on it) exactly when `take` does.
 
 A run (`init`) starts the two nodes of the model at the packet numbers the connections showed. Keys, shares and
 echoes are ids; the replay keeps one bijection between ids and the symbolic terms of the model (`Pinc.KeyRoll.T`).
@@ -28,6 +31,8 @@ structure KL where
   run : Nat := 0
   nd : Array Node := #[]
   om : List (T × Int) := []
+  /-- What each node holds of the message that arrives. -/
+  parts : Array (Option (RekeyParts.Parts Msg)) := #[none, none]
 
 /-- The message of a packet from the recorded ids (the ghost field is not recorded). -/
 def msgOf (om : List (T × Int)) (k : Nat) (sh to : Int) (spn : Nat) : Except String (Option Msg) := do
@@ -108,6 +113,11 @@ def selCode : Sel → Nat
 /-- Parameters for the functions of the model: only the probe timeout is read. -/
 def params (pto : Nat) : Params := ⟨pto, fun _ => 0, 0, false⟩
 
+/-- `Keys::wants`: a half that arrives is kept only when its message would be acted on now. -/
+def wants (s : Node) (m : Msg) : Bool :=
+  if m.answer then (match s.roll.pending with | some r => decide (m.to = .id r.share) | none => false)
+  else isDupMsg s m || !(gated s m || (s.roll.dialer && !s.roll.isIdle))
+
 def nodeOf (st : KL) (n : Nat) : Node := st.nd[n]!
 
 def setNodeAt (st : KL) (n : Nat) (s : Node) : KL := { st with nd := st.nd.set! n s }
@@ -125,7 +135,7 @@ def replayEvent (j : J) (st : KL) : Except String KL := do
     let n1 := { Node.init true with npn := ← natF vb "npn", first := ← natF vb "first" }
     let om ← viewOK [] n0 va []
     let om ← viewOK om n1 vb []
-    pure ⟨← natF j "run", #[n0, n1], om⟩
+    pure { run := ← natF j "run", nd := #[n0, n1], om := om }
   | "begin" =>
     inRun
     let n ← natF j "n"
@@ -137,8 +147,12 @@ def replayEvent (j : J) (st : KL) : Except String KL := do
   | "send" =>
     inRun
     let n ← natF j "n"
-    let s0 := nodeOf st n
+    let s := nodeOf st n
     let k ← natF j "mk"
+    -- the model sends a message at its first half; the second half leaves alone, in the packet after: for the model that
+    -- is the message lost and sent again at once
+    let s0 : Node := if (← natF j "mhalf") == 0 then s
+      else if k == 2 then (if s.out.isNone then { s with out := s.lastAns } else s) else { s with reqAt := none }
     let now ← natF j "now"
     let pto ← natF j "pto"
     let q := if k != 0 then s0.poll now pto else (none, s0)
@@ -171,12 +185,23 @@ def replayEvent (j : J) (st : KL) : Except String KL := do
     check ((← boolF j "opened") == rx.acc) "recv: opened"
     check ((← boolF j "dup") == (rx.acc && !proc)) "recv: repeat"
     check ((← boolF j "promoted") == (rx.acc && rx.sel == .next)) "recv: promotion"
+    let second := (← natF j "mhalf") == 1
+    -- one half of a repeated request is enough; of any other message the half is kept if the node wants it now
+    let (parts, whole) :=
+      match m with
+      | some msg =>
+        if !(proc && acts msg (s0.rxSel P p forged now)) then (st.parts[n]!, false)
+        else if isDupMsg s1 msg then (st.parts[n]!, true)
+        else if wants s1 msg then RekeyParts.take st.parts[n]! msg second
+        else (st.parts[n]!, false)
+      | none => (st.parts[n]!, false)
+    check ((← boolF j "whole") == whole) "recv: message whole"
     let s2 :=
       match m with
-      | some msg => if proc && acts msg (s0.rxSel P p forged now) then (rekeyRx s1 msg (n == 1) p.sec.depth).s else s1
+      | some msg => if whole then (rekeyRx s1 msg (n == 1) p.sec.depth).s else s1
       | none => s1
     let om ← viewOK st.om s2 (← field j "v") []
-    pure { setNodeAt st n s2 with om := om }
+    pure { setNodeAt st n s2 with om := om, parts := st.parts.set! n parts }
   | "requeue" =>
     inRun
     let n ← natF j "n"

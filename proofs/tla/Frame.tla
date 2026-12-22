@@ -19,7 +19,7 @@
 (*              the frame and rest. Three kinds take what follows them     *)
 (*              (Expect): PADDING is the whole zero run, a STREAM or       *)
 (*              DATAGRAM frame without a length runs to the end. A REKEY   *)
-(*              request comes back with a zero echo and switch number.     *)
+(*              request comes back with a zero switch number.              *)
 (*   Canon      whatever Decode accepts (the encodings, every cut, single  *)
 (*              bytes changed, bytes appended, every short string) leaves  *)
 (*              less than it was given and is the encoding Write gives for *)
@@ -63,7 +63,8 @@ Vals == {0, 1, 127, 128, LIMIT - 1, LIMIT}
 Datas == {<<>>, <<0>>, <<7, 0>>}
 Long == [i \in 1..130 |-> i % 251]
 B8 == {Zeros(8), [i \in 1..8 |-> 247 + i]}
-B32 == {Zeros(32), [i \in 1..32 |-> i]}
+\* what the half of a REKEY frame holds: a request's and an answer's have different lengths
+HalfOf(a, z) == [i \in 1..(IF a THEN ANSHALF ELSE REQHALF) |-> IF z THEN 0 ELSE i]
 T1 == [tid |-> Zeros(16), lt |-> <<0, 0>>]
 T2 == [tid |-> [i \in 1..16 |-> 239 + i], lt |-> <<65535, 65534>>]
 Batches == {<<>>, <<T1>>, <<T2>>, <<T2, T1>>, <<T1, T2, T2>>, <<T2, T1, T2, T1>>}
@@ -82,7 +83,8 @@ Frames ==
     \cup {[k |-> "Close", error |-> a] : a \in Vals}
     \cup {[k |-> "Datagram", data |-> d, imp |-> im] : d \in Datas \cup {Long}, im \in BOOLEAN}
     \cup {[k |-> "MtuProbeEcho", mtu |-> m] : m \in {0, 255, 256, 1200, 65535}}
-    \cup {[k |-> "Rekey", ans |-> a, sh |-> s, echo |-> e, spn |-> p] : a \in BOOLEAN, s \in B32, e \in B8, p \in Vals}
+    \cup {[k |-> "Rekey", ans |-> a, snd |-> s, id |-> e, spn |-> p, half |-> HalfOf(a, z)] :
+            a, s, z \in BOOLEAN, e \in B8, p \in Vals}
     \cup {[k |-> "NewTickets", es |-> es] : es \in Batches}
     \cup {[k |-> "Extension", ty |-> t, body |-> d] : t \in {0, 63, 64, 127, 128, LIMIT - 1, LIMIT}, d \in Datas \cup {Long}}
 
@@ -102,8 +104,8 @@ FramesQuick ==
     \cup {[k |-> "Close", error |-> a] : a \in Vals}
     \cup {[k |-> "Datagram", data |-> d, imp |-> im] : d \in Datas \cup {Long}, im \in BOOLEAN}
     \cup {[k |-> "MtuProbeEcho", mtu |-> m] : m \in {0, 255, 256, 1200, 65535}}
-    \cup {[k |-> "Rekey", ans |-> a, sh |-> [i \in 1..32 |-> i], echo |-> e, spn |-> p] :
-            a \in BOOLEAN, e \in B8, p \in {127, 128, LIMIT}}
+    \cup {[k |-> "Rekey", ans |-> a, snd |-> s, id |-> e, spn |-> p, half |-> HalfOf(a, FALSE)] :
+            a, s \in BOOLEAN, e \in B8, p \in {127, 128, LIMIT}}
     \cup {[k |-> "NewTickets", es |-> es] : es \in {<<>>, <<T1>>, <<T2, T1>>, <<T1, T2, T2>>}}
     \cup {[k |-> "Extension", ty |-> t, body |-> d] : t \in {63, 64, 128, LIMIT}, d \in {<<>>, <<7, 0>>}}
     \cup {[k |-> "Extension", ty |-> 64, body |-> Long]}
@@ -176,7 +178,7 @@ Expect(f, rest) ==
            IF f.off + Len(f.data) + Len(rest) > MAXEND THEN Er("StreamEnd", 0)
            ELSE Ok([f EXCEPT !.data = f.data \o rest], <<>>)
       [] f.k = "Datagram" /\ f.imp -> Ok([f EXCEPT !.data = f.data \o rest], <<>>)
-      [] f.k = "Rekey" /\ ~f.ans -> Ok([f EXCEPT !.echo = Zeros(8), !.spn = 0], rest)
+      [] f.k = "Rekey" /\ ~f.ans -> Ok([f EXCEPT !.spn = 0], rest)
       [] OTHER -> Ok(f, rest)
 
 \* what Validate must answer, from the documentation of Frame::write

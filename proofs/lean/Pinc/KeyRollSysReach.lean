@@ -95,11 +95,18 @@ theorem inv_deliver {P : Params} {S : Sys} {n : Bool} {p : Pkt} {f : Bool} (h : 
         simp only [hno]; exact h1
     · simp only [hproc]; exact h1
 
+/-- A half that did not make its message whole keeps the invariant: it is the first part of a delivery alone. -/
+theorem inv_half {P : Params} {S : Sys} {n : Bool} {p : Pkt} {f : Bool} (h : Inv P S)
+    (hok : halfOk P S n p f = true) : Inv P (deliverUpd P S n p.half f) := by
+  simp only [halfOk, Bool.and_eq_true, List.contains_iff_mem, decide_eq_true_eq] at hok
+  exact inv_recv (p := p) (f := f) h hok.1.1.1 hok.1.1.2
+
 theorem inv_step {P : Params} {S S' : Sys} (h : Inv P S) (hs : Step P S S') : Inv P S' := by
   cases hs with
   | begin n hok => exact inv_begin h hok
   | send n w hok => exact inv_send h hok
   | deliver n p f hok => exact inv_deliver h hok
+  | half n p f hok => exact inv_half h hok
   | tick => exact inv_tick h
   | requeue n _ => exact inv_requeue h
   | reqLost n _ => exact inv_reqLost h

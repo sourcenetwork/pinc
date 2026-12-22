@@ -10,12 +10,14 @@
 (* Roll (RStart, ROnRequest, ROnAnswer): Idle or Requested, the dialer     *)
 (* flag, `last` (the last request answered and its answer) and the         *)
 (* completed-rolls counter, exactly as in keyroll.rs, including the order  *)
-(* of its checks and the state a failure leaves behind. A share is         *)
-(* <<"pub", atom>>; the Diffie-Hellman value of two atoms is the unordered *)
-(* pair, so both sides compute the same term from different secrets. A     *)
-(* traffic secret is the free term Base(d), RollSec(secret, dh), so keys   *)
-(* of different generations or different Diffie-Hellman values are         *)
-(* different as a structural fact (perfect primitives).                    *)
+(* of its checks and the state a failure leaves behind. A share is the     *)
+(* whole public body of a message, <<"pub", atom>>: the X25519 value and   *)
+(* the ML-KEM key or ciphertext, made from one atom. The exchange of two   *)
+(* atoms is the pair of the ML-KEM secret and the X25519 secret, each the  *)
+(* unordered pair of the atoms, so both sides compute the same term from   *)
+(* different secrets. A traffic secret is the free term Base(d),           *)
+(* RollSec(secret, value), so keys of different generations or different   *)
+(* values are different as a structural fact (perfect primitives).         *)
 (*                                                                         *)
 (* The layer (RecvKeys, RekeyRx, Begin, SendPkt): the receive side keeps   *)
 (* the current key, the previous one with its hold deadline, the staged    *)
@@ -33,12 +35,21 @@
 (* packet that is never delivered), and an attacker can deliver a packet   *)
 (* with its phase bit flipped (Forge), which cannot open.                  *)
 (*                                                                         *)
+(* A message travels in two halves, one in a packet, and the receiver acts *)
+(* when it holds both. Here a packet carries the message it is half of,    *)
+(* and a delivery says whether that half made the message whole (whole):   *)
+(* any delivery may be of a half that did not, which is then seen and has  *)
+(* no other effect. A second half that goes out alone is a message lost    *)
+(* and sent again at once (RequeueAnswer, RequestLost). RekeyParts.tla is  *)
+(* the model of the halves themselves.                                     *)
+(*                                                                         *)
 (* An answer carries the identifier of the request it answers (the echo,  *)
-(* RId: a short hash of the request share, injective in this model) and    *)
-(* the Diffie-Hellman value of a roll has the identifier bound into it     *)
-(* (Bound). The requester takes an answer only when its echo names the     *)
-(* request that is out; any other answer is ignored. The ghost field gdh   *)
-(* of a message records the value its sender used; no code reads it. The   *)
+(* RId: a short hash of the request body, injective in this model) and    *)
+(* the value of a roll has the two messages bound into it (Bound: the code *)
+(* hashes both; the request and the pair of atoms name the answer). The    *)
+(* requester takes an answer only when its echo names the request that is  *)
+(* out; any other answer is ignored. The ghost field gdh of a message      *)
+(* records the value its sender used; no code reads it. The                *)
 (* REKEY body travels in an authenticated packet, so the attacker of this  *)
 (* model is passive for REKEY (it only delays, drops and repeats).         *)
 (*                                                                         *)
@@ -73,9 +84,12 @@ Inc(x) == IF x >= Sat THEN x ELSE x + 1      \* saturating add of one
 Atom(n, k) == [t |-> "atom", n |-> n, k |-> k]
 Pub(a) == [t |-> "pub", a |-> a]
 JUNK == [t |-> "junk"]
-DhOf(own, sh) == IF sh = JUNK THEN NONE ELSE [t |-> "dh", s |-> {own, sh.a}]   \* unordered: both sides agree
-RId(sh) == [t |-> "id", s |-> sh]                    \* the identifier of a request share (a short hash, injective here)
-Bound(id, dh) == [t |-> "bound", id |-> id, dh |-> dh]       \* extract(dh, id): the identifier bound into the value
+\* the two secrets of an exchange, ss_K || ss_X: unordered pairs, so both sides agree
+ExchOf(own, sh) ==
+    IF sh = JUNK THEN NONE
+    ELSE [t |-> "hyb", k |-> [t |-> "kem", s |-> {own, sh.a}], x |-> [t |-> "dh", s |-> {own, sh.a}]]
+RId(sh) == [t |-> "id", s |-> sh]                    \* the identifier of a request body (a short hash, injective here)
+Bound(id, dh) == [t |-> "bound", id |-> id, dh |-> dh]       \* extract(H(request, answer), ss_K || ss_X)
 Base(d) == [t |-> "base", d |-> d]
 RollSec(s, dh) == [t |-> "roll", s |-> s, dh |-> dh]
 RECURSIVE Depth(_)
@@ -88,6 +102,7 @@ Ans(sh, spn, to, gdh) == [ans |-> TRUE, sh |-> sh, spn |-> spn, to |-> to, gdh |
 (* ---- keyroll.rs: Roll ---- *)
 RInit(dialer) == [dialer |-> dialer, st |-> "idle", seed |-> NONE, req |-> NONE, last |-> NONE, rolls |-> 0]
 
+(* the value of a roll is called dh below, as in the traces *)
 (* Roll::start; fresh = NONE stands for a refused random generator *)
 RStart(r, fresh) ==
     IF r.st # "idle" THEN [res |-> "unexpected", r |-> r, msg |-> NONE]
@@ -105,19 +120,30 @@ ROnRequest(r, req, spn, fresh) ==
     ELSE IF r.st # "idle" /\ r.dialer THEN [res |-> "unexpected", r |-> r, ans |-> NONE, dh |-> NONE, drew |-> FALSE]
     ELSE LET r1 == IF r.st # "idle" THEN [r EXCEPT !.st = "idle", !.seed = NONE, !.req = NONE] ELSE r
          IN IF fresh = NONE THEN [res |-> "randomness", r |-> r1, ans |-> NONE, dh |-> NONE, drew |-> FALSE]
-            ELSE LET dh == DhOf(fresh, req.sh)
+            ELSE LET dh == ExchOf(fresh, req.sh)
                  IN IF dh = NONE THEN [res |-> "invalid", r |-> r1, ans |-> NONE, dh |-> NONE, drew |-> TRUE]
                     ELSE LET bd == Bound(RId(req.sh), dh)
                              a == Ans(Pub(fresh), spn, RId(req.sh), bd)
                          IN [res |-> "ok", r |-> [r1 EXCEPT !.last = [sh |-> req.sh, ans |-> a], !.rolls = Inc(@)],
                              ans |-> a, dh |-> bd, drew |-> TRUE]
 
+(* Roll::on_request for a request that says its identifier is `to`: a repeat is known by the identifier, and a new
+   request whose body is not the one it names changes nothing. The two agree on every request a peer sends (its `to` is
+   RId of its body), and those are the ones on the network of this model. *)
+ROnRequestAs(r, req, to, spn, fresh) ==
+    LET same == r.last # NONE /\ RId(r.last.sh) = to
+        refused == [res |-> "unexpected", r |-> r, ans |-> NONE, dh |-> NONE, drew |-> FALSE]
+    IN IF req.ans THEN refused
+       ELSE IF same THEN ROnRequest(r, [req EXCEPT !.sh = r.last.sh], spn, fresh)
+       ELSE IF to # RId(req.sh) THEN refused
+       ELSE ROnRequest(r, req, spn, fresh)
+
 (* Roll::on_answer: takes the answer to the request that is out; an answer that echoes another request is ignored *)
 ROnAnswer(r, a) ==
     IF ~a.ans THEN [res |-> "unexpected", r |-> r, dh |-> NONE, pspn |-> 0]
     ELSE IF r.st # "req" THEN [res |-> "unexpected", r |-> r, dh |-> NONE, pspn |-> 0]
     ELSE IF a.to # RId(r.req.sh) THEN [res |-> "unexpected", r |-> r, dh |-> NONE, pspn |-> 0]
-    ELSE LET dh == DhOf(r.seed, a.sh)
+    ELSE LET dh == ExchOf(r.seed, a.sh)
          IN IF dh = NONE THEN [res |-> "invalid", r |-> r, dh |-> NONE, pspn |-> 0]
             ELSE [res |-> "ok", r |-> [r EXCEPT !.st = "idle", !.seed = NONE, !.req = NONE, !.last = NONE, !.rolls = Inc(@)],
                   dh |-> Bound(RId(r.req.sh), dh), pspn |-> a.spn]
@@ -180,6 +206,11 @@ Gated(s, m) == s.nxt # NONE /\ ~IsDupMsg(s, m)
    copy of a settled roll, and is ignored; every answer is looked at *)
 Acts(m, sel) == m.ans \/ sel # "prev"
 
+(* Keys::wants: a half that arrives is kept only when its message would be acted on now *)
+Wants(s, m) ==
+    IF m.ans THEN s.roll.req # NONE /\ m.to = RId(s.roll.req.sh)
+    ELSE IsDupMsg(s, m) \/ ~(Gated(s, m) \/ (s.roll.dialer /\ s.roll.st # "idle"))
+
 (* a fresh atom is drawn for every request that is not a duplicate *)
 CanRx(s, m, me) == m.ans \/ IsDupMsg(s, m) \/ Gated(s, m) \/ s.ctr < CtrCap(me) \/ (s.roll.dialer /\ s.roll.st # "idle")
 
@@ -237,14 +268,15 @@ SendOp(s0, t, pto, withPl, n) ==
         ok |-> (withPl => q.pl # NONE)]
 
 (* a packet p arrives at node n (forged: with its phase bit flipped by the attacker): the keys layer, the packet
-   number set (rx.contains(pn): a packet number is processed once), then the REKEY message *)
-DeliverOp(s0, p, forged, t, pto, n) ==
+   number set (rx.contains(pn): a packet number is processed once), then the REKEY message, if the half in the packet
+   made it whole *)
+DeliverOp(s0, p, forged, whole, t, pto, n) ==
     LET k == RecvKeys(s0, p, forged, t, pto)
         m == p.pl
         proc == k.acc /\ ~(p.pn \in s0.seen)
         s1 == IF proc THEN [k.s EXCEPT !.seen = @ \cup {p.pn}] ELSE k.s
         hasMsg == proc /\ m # NONE
-        acts == hasMsg /\ Acts(m, k.sel)
+        acts == hasMsg /\ whole /\ Acts(m, k.sel)
     IN [s |-> IF acts THEN RekeyRx(s1, m, n) ELSE s1, s1 |-> s1, k |-> k, proc |-> proc, hasMsg |-> hasMsg, acts |-> acts]
 
 (* ---- the system ---- *)
@@ -269,20 +301,23 @@ SendPkt(n, withPl) ==
        /\ ev' = [t |-> "send", n |-> n, p |-> p]
        /\ UNCHANGED <<now, comp>>
 
-(* the network delivers packet p to node n (forged: with its phase bit flipped by the attacker) *)
-Deliver(n, p, forged) ==
+(* the network delivers packet p to node n (forged: with its phase bit flipped by the attacker; whole: the half it
+   carries makes its message whole) *)
+Deliver(n, p, forged, whole) ==
     LET s0 == nd[n]
-        o == DeliverOp(s0, p, forged, now, PTO, n)
+        o == DeliverOp(s0, p, forged, whole, now, PTO, n)
         k == o.k
         m == p.pl
-        done == o.hasMsg /\ m.ans /\ ROnAnswer(o.s1.roll, m).res = "ok"
+        done == o.acts /\ m.ans /\ ROnAnswer(o.s1.roll, m).res = "ok"
     IN /\ p \in net /\ p.from = Peer(n) /\ (forged => ForgeOn)
+       /\ (~whole => o.hasMsg)       \* the flag says something only of a message that is read
        /\ (o.acts /\ ~m.ans) => CanRx(o.s1, m, n)
        /\ nd' = [nd EXCEPT ![n] = o.s]
        /\ comp' = IF done THEN comp \cup {[n |-> n, dh |-> ROnAnswer(o.s1.roll, m).dh, gdh |-> m.gdh, to |-> m.to,
                                               req |-> o.s1.roll.req.sh]}
                   ELSE comp
-       /\ ev' = [t |-> "deliver", n |-> n, p |-> p, forged |-> forged, acc |-> k.acc, sel |-> k.sel, proc |-> o.proc]
+       /\ ev' = [t |-> "deliver", n |-> n, p |-> p, forged |-> forged, acc |-> k.acc, sel |-> k.sel, proc |-> o.proc,
+                 whole |-> whole]
        /\ UNCHANGED <<net, now, slog>>
 
 (* loss detection queues a lost answer again, or marks a lost request *)
@@ -301,7 +336,7 @@ RequestLost(n) ==
 Tick == /\ now < MaxTime /\ now' = now + 1 /\ ev' = [t |-> "tick"] /\ UNCHANGED <<nd, net, slog, comp>>
 
 Next == \/ \E n \in Nodes : Begin(n) \/ SendPkt(n, TRUE) \/ SendPkt(n, FALSE) \/ RequeueAnswer(n) \/ RequestLost(n)
-        \/ \E n \in Nodes, p \in net, f \in BOOLEAN : Deliver(n, p, f)
+        \/ \E n \in Nodes, p \in net, f, w \in BOOLEAN : Deliver(n, p, f, w)
         \/ Tick
 
 Spec == Init /\ [][Next]_vars
@@ -349,7 +384,7 @@ SharesOnce == /\ \A x, y \in comp : x.req = y.req => x = y
 (* the old key is held exactly one PTO: its deadline is the promotion time plus PTO *)
 HoldOnePTO == \A n \in Nodes : nd[n].prev # NONE => nd[n].prev.until = nd[n].promAt + PTO
 
-(* when both complete a roll they computed the same Diffie-Hellman value *)
+(* when both complete a roll they computed the same value *)
 AgreeDh == \A x \in comp : x.dh = x.gdh
 
 (* the floor in an answer is a true floor: every packet the peer sealed under the staged next key has a number at or
@@ -359,23 +394,29 @@ FloorHonoured == \A n \in Nodes : nd[n].nxt # NONE =>
 
 (* Post-compromise, symbolically (KeyRoll.post_compromise in Lean): an attacker that stole the base secrets of both
    directions, owns no atom (both nodes are honest) and stays passive during the roll. A rolled secret is known iff the
-   secret it rolls and the bound Diffie-Hellman value are; the identifier is a hash of a public share. With bx the
-   attacker breaks X25519: it computes the Diffie-Hellman value from the two shares, which it reads from the REKEY
-   messages (they travel under the current keys, which it holds). *)
-RECURSIVE KnownSec(_, _)
-KnownSec(t, bx) ==
+   secret it rolls and the value of the roll are; the identifier is a hash of a public share. The value needs both the
+   ML-KEM and the X25519 secret. With bx the attacker breaks X25519, with bk ML-KEM: it computes that secret from the
+   two public bodies, which it reads from the REKEY messages (they travel under the current keys, which it holds). *)
+RECURSIVE KnownSec(_, _, _)
+KnownSec(t, bx, bk) ==
     CASE t.t = "base" -> TRUE
-      [] t.t = "roll" -> KnownSec(t.s, bx) /\ KnownSec(t.dh, bx)
-      [] t.t = "bound" -> KnownSec(t.id, bx) /\ KnownSec(t.dh, bx)
+      [] t.t = "roll" -> KnownSec(t.s, bx, bk) /\ KnownSec(t.dh, bx, bk)
+      [] t.t = "bound" -> KnownSec(t.id, bx, bk) /\ KnownSec(t.dh, bx, bk)
       [] t.t = "id" -> TRUE
+      [] t.t = "hyb" -> KnownSec(t.k, bx, bk) /\ KnownSec(t.x, bx, bk)
+      [] t.t = "kem" -> bk
       [] t.t = "dh" -> bx
       [] OTHER -> FALSE
 KeysHeld(n) == {nd[n].sk, nd[n].cur} \cup (IF nd[n].stg = NONE THEN {} ELSE {nd[n].stg})
                \cup (IF nd[n].prev = NONE THEN {} ELSE {nd[n].prev.k}) \cup (IF nd[n].nxt = NONE THEN {} ELSE {nd[n].nxt.k})
+SecretAgain(bx, bk) == \A n \in Nodes : \A k \in KeysHeld(n) : k.g >= 1 => ~KnownSec(k.sec, bx, bk)
 (* every key after a roll is secret again *)
-PostCompromise == \A n \in Nodes : \A k \in KeysHeld(n) : k.g >= 1 => ~KnownSec(k.sec, FALSE)
-(* the same with X25519 broken: false after the first roll (KeyRoll_xbroken), the roll is a fresh X25519 exchange only *)
-PostCompromiseX == \A n \in Nodes : \A k \in KeysHeld(n) : k.g >= 1 => ~KnownSec(k.sec, TRUE)
+PostCompromise == SecretAgain(FALSE, FALSE)
+(* ... also when X25519 is broken, and when ML-KEM is: one of the two is enough *)
+PostCompromiseX == SecretAgain(TRUE, FALSE)
+PostCompromiseK == SecretAgain(FALSE, TRUE)
+(* with both broken it is false after the first roll (KeyRoll_bothbroken) *)
+PostCompromiseBoth == SecretAgain(TRUE, TRUE)
 
 Good == /\ \A n \in Nodes : nd[n].roll.st = "idle" /\ nd[n].stg = NONE /\ nd[n].nxt = NONE /\ nd[n].prev = NONE
         /\ nd[0].sk.g = nd[1].cur.g /\ nd[1].sk.g = nd[0].cur.g /\ nd[0].sk.g >= 1 /\ nd[1].sk.g >= 1
@@ -442,17 +483,23 @@ FloorsRespected ==
 DupRequestAnswered ==
     [][ev'.t = "deliver" /\ ~ev'.forged /\ ev'.proc /\ ev'.p.pl # NONE /\ ~ev'.p.pl.ans
        /\ IsDup(nd[ev'.n].roll, ev'.p.pl)
-       /\ ev'.sel # "prev"
+       /\ ev'.sel # "prev" /\ ev'.whole
        => (nd'[ev'.n].out = nd[ev'.n].roll.last.ans /\ nd'[ev'.n].chg = nd[ev'.n].chg)]_vars
 
 (* the dialer wins a collision: the dialer ignores the acceptor's request while its own is out; the acceptor
    drops its own request and answers *)
 DialerWins ==
-    [][ev'.t = "deliver" /\ ~ev'.forged /\ ev'.proc /\ ev'.p.pl # NONE /\ ~ev'.p.pl.ans /\ ev'.sel # "prev"
+    [][ev'.t = "deliver" /\ ~ev'.forged /\ ev'.proc /\ ev'.p.pl # NONE /\ ~ev'.p.pl.ans /\ ev'.sel # "prev" /\ ev'.whole
        /\ nd[ev'.n].roll.st = "req" /\ ~IsDup(nd[ev'.n].roll, ev'.p.pl) /\ nd[ev'.n].nxt = NONE
        => IF nd[ev'.n].roll.dialer
           THEN nd'[ev'.n].roll = nd[ev'.n].roll /\ nd'[ev'.n].stg = NONE
           ELSE nd'[ev'.n].roll.st = "idle" /\ nd'[ev'.n].out # NONE]_vars
+
+(* a half that does not make its message whole starts, answers and completes no roll (a packet that promotes the staged
+   key still does) *)
+HalfDoesNothing ==
+    [][ev'.t = "deliver" /\ ev'.proc /\ ~ev'.whole
+       => (nd'[ev'.n].roll = nd[ev'.n].roll /\ nd'[ev'.n].out = nd[ev'.n].out /\ nd'[ev'.n].chg = nd[ev'.n].chg)]_vars
 
 (* an answer while no request is out changes no key (a packet that promotes the staged key still does) *)
 StaleAnswerNoKey ==
