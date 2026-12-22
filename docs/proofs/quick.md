@@ -352,19 +352,21 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `HalfOpen_tokroom` | TMAX 1 -> 0 (no session reaches its end by the clock: the ends of sessions behind tokens are met by HalfOpen_retry and HalfOpen_retryroom) |
 | `HalfOpen_tw` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} (a forged token and a short flight never reach the queue: HalfOpen_retry checks them) |
 | `HalfOpen_twnoserve` | LENS {0, 3} -> {3}, TOKS {"none", "valid", "forged"} -> {"none", "valid"} |
-| `Handshake` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (HandshakeQuickBound) |
+| `Handshake` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent (HandshakeQuickBound) |
 | `HandshakeConfirm` | MaxT 10 -> 9 |
 | `HandshakeConfirm_nobound` | MaxT 10 -> 9 |
-| `Handshake_earlymixed` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
-| `Handshake_earlyoff` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
-| `Handshake_earlyresponder` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
-| `Handshake_kbroken` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent and 6 levels (Handshake_kbrokenQuickBound) |
-| `Handshake_late` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: behaviours of at most 6 levels (Handshake_lateQuickBound) |
-| `Handshake_pskleak` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: behaviours of at most 6 levels (Handshake_pskleakQuickBound) |
-| `Handshake_resume` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
-| `Handshake_stores` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: behaviours of at most 8 levels (Handshake_storesQuickBound) |
-| `Handshake_stores_xbroken` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: behaviours of at most 8 levels (Handshake_stores_xbrokenQuickBound) |
-| `Handshake_xbroken` | byte budgets RB 9 -> 4, LB 30 -> 3; bounded by constraint: at most 3 messages sent and 6 levels (Handshake_xbrokenQuickBound) |
+| `Handshake_earlymixed` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
+| `Handshake_earlyoff` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
+| `Handshake_earlyresponder` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
+| `Handshake_kbroken` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent and 6 levels (Handshake_kbrokenQuickBound) |
+| `Handshake_late` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: behaviours of at most 6 levels (Handshake_lateQuickBound) |
+| `Handshake_pskleak` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: behaviours of at most 6 levels (Handshake_pskleakQuickBound) |
+| `Handshake_pskleak_kbroken` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: behaviours of at most 6 levels (Handshake_pskleakQuickBound) |
+| `Handshake_pskleak_xbroken` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: behaviours of at most 6 levels (Handshake_pskleakQuickBound) |
+| `Handshake_resume` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent (Handshake_resumeQuickBound) |
+| `Handshake_stores` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: behaviours of at most 8 levels (Handshake_storesQuickBound) |
+| `Handshake_stores_xbroken` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: behaviours of at most 8 levels (Handshake_stores_xbrokenQuickBound) |
+| `Handshake_xbroken` | byte budgets RB 20 -> 10, LB 30 -> 9; bounded by constraint: at most 3 messages sent and 6 levels (Handshake_xbrokenQuickBound) |
 | `Hdr` | the byte alphabet Alpha (7 bytes) -> AlphaQuick (5), the pieces of the cat case Pieces (9) -> PiecesQuick (6) |
 | `HdrBody` | Next -> NextQuick (the handshake cases 3 x 3 ids x 19 x 19 words x 4 lengths = 12996 -> 7 id pairs x 22 word pairs x 3 lengths = 462, the reassembly totals 7 -> 6, offsets 9 -> 7 and lengths 5 -> 4, the byte strings up to 6 -> up to 3 bytes) |
 | `HeaderProt` | FirstSet 0..255 -> 0..31 and 224..255 (every pattern of the 5 bits the mask can touch, under the 3 high bits all clear and all set) |
@@ -592,6 +594,7 @@ the bounds it changes and what the smaller bounds no longer reach.
 | `Streams_stop` | HOR 3 -> 2, LMAX 2 -> 1, MAXOFF 4 -> 3 (frames of one byte ending by offset 2: one window read and raised once still, to 3), Next -> NextQuick (Next without its stuttering steps, the same behaviours) |
 | `Streams_two` | MAXOFF 4 -> 3, MAXREM 2 -> 1 |
 | `Streams_two_w` | MAXOFF 4 -> 3 |
+| `TicketChain_peer` | MaxClock 6 -> 5, MaxTickets 4 -> 3 (a chain of two resumptions still fits) |
 | `Tickets` | ExpVals {1, 2} -> {1}, MaxClock 4 -> 3, Ids {1, 2, 3} -> {1} (the ids are drawn by a server only; NS = 0) |
 | `Tickets_n3` | ExpVals {1, 2} -> {1} (live at now 1, expired at now 2), MaxClock 4 -> 3 (the store fills; the invariants insert into the full store), server-side Ids {1, 2, 3} -> {1} |
 | `Tickets_server` | MaxClock 3 -> 2 (the store fills; the invariants issue into the full store), draw streams of 0..4 -> 0..3 ids (Streams <- StreamsDefQuick), client-side Peers {p1, p2, p3} -> {p1}, Alpns {a1, a2} -> {a1}, Ids {1, 2, 3} -> {1, 2} (a draw still collides with a stored id and a retry still finds a fresh one), ExpVals {1, 2} -> {1} |

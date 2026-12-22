@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use pinc_crypto::provider::KEM_CIPHERTEXT_LEN;
 use pinc_crypto::{Aead, IdentityAlg, Provider, Secret, Transcript, expand, extract};
 use pinc_security::ids::aead_tag;
 use pinc_security::labels;
@@ -203,11 +204,12 @@ pub fn forge_resume_reply() -> Vec<u8> {
     let reply = ResumeReply {
         scid: forger_cid(),
         e: [0; 32],
+        ct: &[0; KEM_CIPHERTEXT_LEN],
         tickets: TicketBatch::new(),
         credit: CreditRecord::NONE,
         confirm: [0; 32],
     };
-    let mut msg = vec![0u8; 512];
+    let mut msg = vec![0u8; 2048];
     let mut w = Writer::new(&mut msg);
     reply.write(&mut w).unwrap();
     let len = w.written().len();

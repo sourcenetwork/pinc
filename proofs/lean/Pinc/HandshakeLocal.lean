@@ -39,7 +39,7 @@ def IDone (n : Nat) (st : IState) : Prop :=
 /-- The context of a resumption Hello of node `n`: the ephemeral, the key of the ticket, the Hello transcript and
 binder, and the AEAD of the ticket. -/
 def ResCtx (n : Nat) (st : IState) (x : Atom) (ckp thh b ad : Term) : Prop :=
-  ∃ p, ckp = ckpsk p ∧ thh = thH ok st.al st.dc st.sc ad st.tid (pub x) st.cr ∧ b = binder p thh ∧ x.n = n
+  ∃ p, ckp = ckpsk p ∧ thh = thH ok st.al st.dc st.sc ad st.tid (pub x) (eke x) st.cr ∧ b = binder p thh ∧ x.n = n
 
 /-- An initiator that resumes: its ticket's key, its Hello transcript and binder. -/
 def IResume (n : Nat) (st : IState) : Prop :=
@@ -48,11 +48,11 @@ def IResume (n : Nat) (st : IState) : Prop :=
 /-- After the resumption reply verified (against the Hello of the session or, late, the Hello that gave way to a
 full Initial): the context used and the keys. -/
 def IResDone (n : Nat) (st : IState) : Prop :=
-  ∃ x ckp thh b rsc e, ResCtx n st x ckp thh b st.ad ∧ st.thf = thR thh b rsc e st.pcr ∧ st.ath = st.thf ∧
-    st.send = app (ck2 (ck1r ckp (Dh x (atomOf e))) st.thf) true st.thf ∧
-    st.recv = app (ck2 (ck1r ckp (Dh x (atomOf e))) st.thf) false st.thf ∧
-    st.res = res (ck2 (ck1r ckp (Dh x (atomOf e))) st.thf) st.thf ∧
-    st.cid = cids (ck2 (ck1r ckp (Dh x (atomOf e))) st.thf) st.thf
+  ∃ x ckp thh b rsc e c, ResCtx n st x ckp thh b st.ad ∧ st.thf = thR thh b rsc e c st.pcr ∧ st.ath = st.thf ∧
+    st.send = app (ck2 (ck1r ckp (DecapE x c) (Dh x (atomOf e))) st.thf) true st.thf ∧
+    st.recv = app (ck2 (ck1r ckp (DecapE x c) (Dh x (atomOf e))) st.thf) false st.thf ∧
+    st.res = res (ck2 (ck1r ckp (DecapE x c) (Dh x (atomOf e))) st.thf) st.thf ∧
+    st.cid = cids (ck2 (ck1r ckp (DecapE x c) (Dh x (atomOf e))) st.thf) st.thf
 
 /-- The local clauses of an initiator session `s`. -/
 structure ICl (s : Nat × Nat) (st : IState) : Prop where
@@ -108,12 +108,12 @@ theorem ICl_ihandle (s : Nat × Nat) (st : IState) (m : Msg) (h : ICl s st) :
   · rw [c1]
     have hb := h.resume hp
     refine ⟨fun _ => h.ne (by simp [hp]), ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro hh <;> simp [IResumed, NoLate] at hh ⊢
-    · exact ⟨_, _, _, _, _, _, hb.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · exact ⟨_, _, _, _, _, _, _, hb.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · rw [c1]
     have hb := h.late hl
     refine ⟨fun _ => h.ne (by rcases hp with hp | hp | hp <;> simp [hp]), ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
       intro hh <;> simp [IResumed, NoLate] at hh ⊢
-    · exact ⟨_, _, _, _, _, _, hb, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · exact ⟨_, _, _, _, _, _, _, hb, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · rw [c1]
     have hr := h.resume hp
     have hne := h.ne (by simp [hp])
@@ -186,7 +186,7 @@ theorem ICl_ikey (s : Nat × Nat) (st : IState) (kind : KRes) (h : ICl s st) : I
   · rw [c1]
     have hf := h.sign hp
     have hne := h.ne (by simp [hp])
-    refine ⟨fun _ => hne, ?_, ?_, ?_, ?_, ?_, ?_, ?_, h.late⟩ <;> intro hh
+    refine ⟨fun _ => hne, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun hl => by simp [ikDoneSt, NoLate] at hl⟩ <;> intro hh
     all_goals first | (cases hh; done) | skip
     · intro _; refine ⟨hf, rfl, rfl, rfl, rfl, rfl, rfl⟩
     · intro hr; have := hf.1.1.2.2; have h2 : (ikDoneSt st s.1).resumed = false := this; rw [h2] at hr; cases hr
@@ -220,16 +220,16 @@ def RDone (st : RState) : Prop :=
 
 /-- After a resumption Hello was accepted: the Hello's transcript, the key of the ticket used, the keys and the Reply. -/
 def RResDone (n k : Nat) (st : RState) : Prop :=
-  ∃ p e, st.thh = thH ok st.al st.dc st.sc st.ad st.tid e st.pcr ∧
-    st.thf = thR st.thh (binder p st.thh) (RCid n k) (pub (ry n k)) (RCr n) ∧ st.ath = st.thf ∧
-    st.send = app (ck2 (ck1r (ckpsk p) (Dh (ry n k) (atomOf e))) st.thf) false st.thf ∧
-    st.recv = app (ck2 (ck1r (ckpsk p) (Dh (ry n k) (atomOf e))) st.thf) true st.thf ∧
-    st.res = res (ck2 (ck1r (ckpsk p) (Dh (ry n k) (atomOf e))) st.thf) st.thf ∧
-    st.cid = cids (ck2 (ck1r (ckpsk p) (Dh (ry n k) (atomOf e))) st.thf) st.thf ∧
+  ∃ p e q, st.thh = thH ok st.al st.dc st.sc st.ad st.tid e q st.pcr ∧
+    st.thf = thR st.thh (binder p st.thh) (RCid n k) (pub (ry n k)) (ct (rcoin n k) q) (RCr n) ∧ st.ath = st.thf ∧
+    st.send = app (ck2 (ck1r (ckpsk p) (kem (rcoin n k) q) (Dh (ry n k) (atomOf e))) st.thf) false st.thf ∧
+    st.recv = app (ck2 (ck1r (ckpsk p) (kem (rcoin n k) q) (Dh (ry n k) (atomOf e))) st.thf) true st.thf ∧
+    st.res = res (ck2 (ck1r (ckpsk p) (kem (rcoin n k) q) (Dh (ry n k) (atomOf e))) st.thf) st.thf ∧
+    st.cid = cids (ck2 (ck1r (ckpsk p) (kem (rcoin n k) q) (Dh (ry n k) (atomOf e))) st.thf) st.thf ∧
     st.early = early (ckpsk p) st.thh ∧ st.tpsk = p ∧ st.sgn = true ∧ st.resumed = true ∧
     st.reply.ty = .rreply ∧ st.reply.sc = RCid n k ∧ st.reply.e = pub (ry n k) ∧ st.reply.tids = st.mytids ∧
     st.reply.cr = RCr n ∧ st.reply.binder = nil ∧
-    st.reply.conf = conf (cfk (ck2 (ck1r (ckpsk p) (Dh (ry n k) (atomOf e))) st.thf) st.thf)
+    st.reply.conf = conf (cfk (ck2 (ck1r (ckpsk p) (kem (rcoin n k) q) (Dh (ry n k) (atomOf e))) st.thf) st.thf)
       (thT st.thf (tlist st.mytids))
 
 /-- The local clauses of a responder session `s`. -/
@@ -291,8 +291,8 @@ theorem RCl_rshed (s : Nat × Nat) (st : RState) (h : RCl s st) : RCl s (RShed s
   by_cases hp : st.ph = .resumed
   · have hrd := h.res (Or.inl hp)
     have hres := h.resPh hp
-    obtain ⟨p, e, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩ := hrd
-    have hrd : RResDone s.1 s.2 st := ⟨p, e, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
+    obtain ⟨p, e, q, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩ := hrd
+    have hrd : RResDone s.1 s.2 st := ⟨p, e, q, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
     simp only [RShed, hp, ite_true]
     refine ⟨fun _ => h.ne (by simp [hp]), ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro hh; cases hh
@@ -376,10 +376,10 @@ theorem RCl_rhandle (s : Nat × Nat) (st : RState) (sto : Store) (m : Msg) (cs :
     · intro hh; cases hh
     · intro hh; cases hh
     · intro _
-      refine ⟨(rhSlot sto m).psk, m.e, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      refine ⟨(rhSlot sto m).psk, m.e, m.pk, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · simp [rhSt, rhThh, hv, had']
-      · simp [rhSt, rhThr, hb]
-      all_goals simp [rhSt, rhReply, rhCk2, rhThr, hb]
+      · simp [rhSt, rhThr, rhCt, hb]
+      all_goals simp [rhSt, rhReply, rhCk2, rhThr, rhCt, hb]
     · intro _; exact Or.inl rfl
     · intro _; simp [rhSt]
   · rw [c1]; exact RCl_failed s st hs (by simp [hp]) (by simp [hp]) h

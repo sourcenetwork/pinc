@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use pinc_core::{Endpoint, EndpointConfig, HALF_OPEN_HOLD, HALF_OPEN_LIFE, MAX_HALF_OPEN, Slot};
 use pinc_crypto::{Drbg, IdentityAlg, Keypair, Software};
-use pinc_security::message::{FULL_INITIAL_MIN, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
+use pinc_security::message::{FULL_INITIAL_MIN, SHORT_INITIAL_MIN};
 use pinc_security::{ConnId, KeyHandle, LocalIdentity};
 use pinc_tests::*;
 use pinc_transport::conn::{Resources, Tables};
@@ -125,9 +125,8 @@ pub fn is_retry(buf: &[u8]) -> bool {
 /// The size floor of a first message type, `None` for a type that starts no session.
 pub const fn floor(kind: u8) -> Option<usize> {
     match kind {
-        1 => Some(FULL_INITIAL_MIN),
+        1 | 6 => Some(FULL_INITIAL_MIN),
         2 => Some(SHORT_INITIAL_MIN),
-        6 => Some(RESUME_HELLO_MIN),
         _ => None,
     }
 }

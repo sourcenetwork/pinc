@@ -4,7 +4,8 @@
 (* outbox.rs, Outbox) against its documented contract, over every sequence *)
 (* of calls: build, a refused build, clear_message, resend, set_request,   *)
 (* take_request, the early keys and the established event, set_resume_    *)
-(* rejected, fail and poll (OutboxOps.tla has the operators of the code).  *)
+(* rejected, fail, discard and poll (OutboxOps.tla has the operators of    *)
+(* the code).                                                              *)
 (*                                                                         *)
 (* The module doc: "it holds at most one outgoing message (the last        *)
 (* flight, kept so it can be sent again), at most one outstanding key      *)
@@ -75,6 +76,7 @@ Next ==
     \/ ob' = SetRR(ob) /\ q' = Replace(q, <<4, <<>>, 0>>) /\ UNCHANGED <<pend, kept>>
     \/ \E e \in ESTS : ob' = SetEst(ob, e) /\ q' = Replace(q, <<5, <<>>, e>>) /\ UNCHANGED <<pend, kept>>
     \/ \E f \in FAILS : ob' = Fail(ob, f) /\ q' = {<<6, <<>>, f>>} /\ pend' = 0 /\ UNCHANGED kept
+    \/ ob' = Discard(ob) /\ q' = {} /\ pend' = 0 /\ kept' = NoKept
     \/ ob' = PollNext(ob) /\ q' = q \ {AbsPoll(q)} /\ UNCHANGED <<pend, kept>>
 Spec == Init /\ [][Next]_vars
 

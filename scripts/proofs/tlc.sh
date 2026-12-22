@@ -11,6 +11,8 @@ par run_tlc handshake_xbroken Handshake Handshake_xbroken
 par run_tlc handshake_kbroken Handshake Handshake_kbroken
 par run_tlc handshake_stores_xbroken Handshake Handshake_stores_xbroken
 par run_tlc handshake_pskleak Handshake Handshake_pskleak
+par run_tlc handshake_pskleak_xbroken Handshake Handshake_pskleak_xbroken
+par run_tlc handshake_pskleak_kbroken Handshake Handshake_pskleak_kbroken
 par run_tlc handshake_earlyoff Handshake Handshake_earlyoff
 par run_tlc handshake_earlymixed Handshake Handshake_earlymixed
 par run_tlc handshake_earlyresponder Handshake Handshake_earlyresponder
@@ -19,7 +21,7 @@ par witness_tlc handshake_earlyresponder_key Handshake Handshake_earlyresponder_
 par witness_tlc handshake_earlyon_keys Handshake Handshake_earlyon_keys NoSharedEarlyKey
 par witness_tlc handshake_earlyoff_resumes Handshake Handshake_earlyoff_resumes NeverResumes
 par witness_tlc handshake_bothbroken Handshake Handshake_bothbroken Secrecy
-par witness_tlc handshake_pskleak_xbroken Handshake Handshake_pskleak_xbroken ResumedSecret
+par witness_tlc handshake_pskleak_bothbroken Handshake Handshake_pskleak_bothbroken ResumedSecret
 par run_tlc record Record Record
 par run_tlc record_chacha Record Record_chacha
 par run_tlc headerprot HeaderProt HeaderProt
@@ -89,6 +91,11 @@ par run_tlc tickets_client Tickets Tickets
 par run_tlc tickets_client3 Tickets Tickets_n3
 par run_tlc tickets_server Tickets Tickets_server
 par run_tlc tickets_zero Tickets Tickets_zero
+par run_tlc ticketchain TicketChain TicketChain
+par run_tlc ticketchain_peer TicketChain TicketChain_peer
+par witness_tlc ticketchain_fresh_red TicketChain TicketChain_fresh_red ChainEnds
+par witness_tlc ticketchain_uncapped_red TicketChain TicketChain_uncapped_red ChainEnds
+par witness_tlc ticketchain_witness TicketChain TicketChain_witness NoLongChain
 par run_tlc prekeycache PrekeyCache PrekeyCache
 par run_tlc prekeycache_n0 PrekeyCache PrekeyCache_n0
 par run_tlc prekeycache_n3 PrekeyCache PrekeyCache_n3

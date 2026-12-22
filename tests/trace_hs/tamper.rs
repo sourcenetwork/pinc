@@ -65,6 +65,7 @@ fn fields(bytes: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
                 ("ad", vec![aead_tag(m.aead)]),
                 ("tid", m.tid.to_vec()),
                 ("e", m.e.to_vec()),
+                ("pk", m.ek.to_vec()),
                 ("binder", m.binder.to_vec()),
                 ("cr", m.credit.encode().to_vec()),
             ]
@@ -76,6 +77,7 @@ fn fields(bytes: &[u8]) -> Option<Vec<(&'static str, Vec<u8>)>> {
             vec![
                 ("sc", m.scid.as_bytes().to_vec()),
                 ("e", m.e.to_vec()),
+                ("ct", m.ct.to_vec()),
                 ("tids", t[..n].to_vec()),
                 ("cr", m.credit.encode().to_vec()),
                 ("conf", m.confirm.to_vec()),

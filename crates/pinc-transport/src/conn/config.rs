@@ -168,6 +168,8 @@ pub struct ClientParams<'a> {
     /// A ticket for this peer and protocol: the connection resumes, and may send 0-RTT data if [`Config::early_data`]
     /// is on.
     pub ticket: Option<Ticket>,
+    /// How long after a full handshake its session and the sessions resumed from it may be resumed, in seconds.
+    pub ticket_lifetime_s: u32,
     /// The path the first flight leaves on.
     pub path: PathId,
     /// What the endpoint knows about that path.
@@ -183,7 +185,7 @@ pub struct ServerParams {
     pub alpns: AlpnList,
     /// Tickets issued per full handshake (at most 4; 0 turns resumption off).
     pub tickets_per_session: u8,
-    /// How long an issued ticket lives, in seconds.
+    /// How long after a full handshake its session and the sessions resumed from it may be resumed, in seconds.
     pub ticket_lifetime_s: u32,
 }
 

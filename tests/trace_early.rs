@@ -466,13 +466,14 @@ fn established_only() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// A resumed server handed the first datagram of a client with a ticket, split in two: the Hello alone (it raises the
-/// early keys and establishes the session), then the client's first 0-RTT packet alone, sealed by the real client
+/// A resumed server handed the first two datagrams of a client with a ticket: the whole Hello (it raises the early keys
+/// and establishes the session), then the client's first 0-RTT packet, sealed by the real client
 /// with the encoded frames `raw` in front of its stream data. With a frame only an established session sends
 /// (`refuse`) the packet is dropped whole and counted, and nothing of it is applied; with the frames a client sends
 /// in 0-RTT it is applied.
 fn resumed_run(out: &mut String, run: u32, name: &str, raw: &[u8], refuse: bool) {
     let mut world = World::early(IdentityAlg::Ed25519);
+    world.cfg.flight_split = true;
     let mut tickets = first_session(&mut world);
     let ticket = tickets.take(&world.rp.id.node_id(), ALPN, T0).unwrap();
     let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -488,26 +489,24 @@ fn resumed_run(out: &mut String, run: u32, name: &str, raw: &[u8], refuse: bool)
     let id = net.a.conn.open_bi().unwrap();
     net.a.conn.write(id, b"early bytes").unwrap();
     net.a.conn.finish(id).unwrap();
-    // The client's first datagram, built by hand and never sent on the link: the Hello, then one 0-RTT packet.
+    // The client's first two datagrams, built by hand and never sent on the link: the Hello, then one 0-RTT packet.
     let now = net.now;
-    let mut buf = vec![0u8; 65_536];
-    let len = net
-        .a
-        .with_lent(now, |conn, env, l| conn.poll_transmit(env, l, &mut buf))
-        .unwrap()
-        .len;
-    let dgram = &buf[..len];
-    let (hs, hs_len) = LongHeader::parse(dgram).unwrap();
-    assert_eq!(hs.ty, LongType::Handshake, "{name}");
-    let cut = hs_len + hs.body_len;
-    let (zh, zh_len) = LongHeader::parse(&dgram[cut..]).unwrap();
-    assert_eq!(zh.ty, LongType::ZeroRtt, "{name}");
-    assert_eq!(
-        cut + zh_len + zh.body_len,
-        len,
-        "{name}: the datagram is the Hello and one 0-RTT packet"
-    );
-    let (hello, zero) = (dgram[..cut].to_vec(), dgram[cut..].to_vec());
+    let [hello, zero] = [LongType::Handshake, LongType::ZeroRtt].map(|ty| {
+        let mut buf = vec![0u8; 65_536];
+        let len = net
+            .a
+            .with_lent(now, |conn, env, l| conn.poll_transmit(env, l, &mut buf))
+            .unwrap()
+            .len;
+        buf.truncate(len);
+        let (h, h_len) = LongHeader::parse(&buf).unwrap();
+        assert_eq!(
+            (h.ty, h_len + h.body_len),
+            (ty, len),
+            "{name}: not one packet to a datagram"
+        );
+        buf
+    });
     let mut side = Side {
         net: &mut net,
         client: false,

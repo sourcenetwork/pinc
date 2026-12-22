@@ -16,7 +16,7 @@
 
 use pinc_crypto::IdentityAlg;
 use pinc_keystore::{KeyStore, SoftwareStore};
-use pinc_security::responder::RESEND_BUDGET;
+use pinc_security::responder::{RESEND_BUDGET, RESEND_FACTOR};
 use pinc_security::tickets::MAX_EXPORT_ENTRY_LEN;
 use pinc_security::{
     ClientTickets, Env, Established, Event, Failure, Initiator, Output, Responder, ResponderStores, ServerTickets,
@@ -25,6 +25,9 @@ use pinc_security::{
 
 mod sec_common;
 use sec_common::{ALPN, World, assert_same_keys, big_stack};
+
+/// The length of a resume Reply with one ticket.
+const RESUME_REPLY_LEN: usize = 1189;
 
 fn world() -> World {
     World::new(IdentityAlg::Ed25519, IdentityAlg::Ed25519, false, false)
@@ -141,34 +144,33 @@ fn an_unanswered_hello_is_sent_twice_then_a_full_initial_takes_over() {
 }
 
 #[test]
-fn the_full_handshake_that_follows_a_hello_starts_with_the_short_initial_for_a_peer_known_to_cache_the_prekey() {
+fn the_full_handshake_that_follows_an_unanswered_hello_starts_with_the_full_initial_whatever_the_peer_caches() {
     big_stack(|| {
         let mut w = world();
         let dial = w.dial();
-        // The Hello goes unanswered: send 3 is the Initial that takes over, short here because the host knows the
-        // peer caches the prekey; the resends after it follow the rule of the Initial (the full prekey on the third).
+        // The Hello goes unanswered: send 3 is the full Initial, although the host knows the peer caches the prekey: a
+        // peer that did take the Hello sends its Reply again only for an Initial of at least a third of its size, and
+        // the short one is smaller. The resends after it are full for the same reason: that Reply may still come.
         w.full();
         let mut i = w.initiator_with(dial, ALPN, true, true);
         assert_eq!(drain_i(&mut i).0[0][0], 6);
         assert_eq!(retransmit(&mut w, &mut i).0[0][0], 6);
         let (sent, events) = retransmit(&mut w, &mut i);
-        assert_eq!(sent[0][0], 2, "the short Initial");
+        assert_eq!(sent[0][0], 1, "the full Initial");
+        assert!(
+            sent[0].len() * RESEND_FACTOR >= RESUME_REPLY_LEN,
+            "it pays for the Reply"
+        );
         assert!(matches!(events[..], [Event::ResumeRejected]));
         let seen: Vec<u8> = (0..3).map(|_| retransmit(&mut w, &mut i).0[0][0]).collect();
-        assert_eq!(seen, vec![2, 1, 2]);
-        // A host that does not allow short Initials when the Hello gives way gets the full one.
-        w.full();
-        let mut i = w.initiator_with(dial, ALPN, true, true);
-        drain_i(&mut i);
-        retransmit(&mut w, &mut i);
-        i.set_short_until(0);
-        assert_eq!(retransmit(&mut w, &mut i).0[0][0], 1, "the full Initial");
-        // Without the knowledge it is full, as before.
+        assert_eq!(seen, vec![1, 1, 1]);
+        // Without the knowledge the resends are full too.
         w.full();
         let mut i = w.initiator_with(dial, ALPN, false, true);
         drain_i(&mut i);
         retransmit(&mut w, &mut i);
-        assert_eq!(retransmit(&mut w, &mut i).0[0][0], 1);
+        let seen: Vec<u8> = (0..4).map(|_| retransmit(&mut w, &mut i).0[0][0]).collect();
+        assert_eq!(seen, vec![1, 1, 1, 1]);
     });
 }
 
@@ -363,7 +365,7 @@ fn the_initiator_issues_a_ticket_to_the_responder_which_can_then_resume_towards_
             drbg: &mut w.i_drbg,
         };
         let mut issued: ServerTickets<{ sec_common::TK }> = ServerTickets::new();
-        let batch = issued.issue_batch(&mut env_i, &i_est, 1, 3600).unwrap();
+        let batch = issued.issue_batch(&mut env_i, &i_est, 1).unwrap();
         assert_eq!(batch.entries().len(), 1);
         let mut kept: ClientTickets<{ sec_common::TK }> = ClientTickets::new();
         kept.accept_batch(&r_est, &batch, w.now);

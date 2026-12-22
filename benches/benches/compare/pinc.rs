@@ -399,8 +399,8 @@ impl Lib for Pinc1 {
         let (max, mean) = SENT.read();
         let (kx_group, kx_source) = if conn.resumed() {
             (
-                "psk+X25519",
-                "protocol: a resumption is the ticket's PSK with a fresh X25519 (pinc-security message.rs ResumeHello)",
+                "psk+X25519+ML-KEM-768",
+                "protocol: a resumption is the ticket's PSK with a fresh X25519 and a fresh ML-KEM-768 (pinc-security message.rs ResumeHello)",
             )
         } else {
             (

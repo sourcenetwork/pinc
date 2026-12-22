@@ -14,7 +14,10 @@
 (* attacker only if it can be computed from the attacker's own secrets     *)
 (* (Known). A Diffie-Hellman secret is known if either secret is the      *)
 (* attacker's; a KEM secret if the encapsulation coin or the key owner is  *)
-(* the attacker's; the chain key of the hybrid schedule needs both. Either *)
+(* the attacker's; the chain key of the hybrid schedule needs both. A      *)
+(* resumption runs both exchanges again, X25519 and ML-KEM to a key pair   *)
+(* the initiator made for this Hello alone, on top of the ticket's         *)
+(* pre-shared key: its chain key needs all three secrets (Ck1R). Either    *)
 (* half of the hybrid can be broken by a constant, as DtnSeal.tla does it: *)
 (* with BX the attacker learns the Diffie-Hellman secret of every exchange *)
 (* (it sees every public value on the network), with BK the KEM secret of  *)
@@ -58,10 +61,12 @@
 (* the host allows short Initials (it knew the responder to cache the      *)
 (* prekey when it dialed); a resend of the Initial is then the short one   *)
 (* except on sends 3, 6, 9, whatever form the first send had, and the full *)
-(* one otherwise, and the full handshake after a rejected or unanswered    *)
-(* Hello starts with the short Initial. The host's later changes of that   *)
-(* allowance (set_short_until, from a validated UDP path heard lately) are *)
-(* not modelled: the allowance is fixed for a handshake, as in the traces. *)
+(* one otherwise. The full handshake after a rejected Hello starts with    *)
+(* the short Initial; the one after an unanswered Hello with the full one, *)
+(* whose bytes pay for a responder that did take the Hello to send its     *)
+(* Reply again. The host's later changes of that allowance                 *)
+(* (set_short_until, from a validated UDP path heard lately) are not       *)
+(* modelled: the allowance is fixed for a handshake, as in the traces.     *)
 (* A prekey reject to a session that waits for a Reply is taken whatever   *)
 (* the form of its Initial: the full Initial goes out once, and again only *)
 (* for a reject that arrives after the reject gap since the last one went  *)
@@ -98,12 +103,13 @@ NIL == <<"nil">>
 Pub(x) == <<"pub", x>>
 AtomOf(p) == p[2]
 EK(n) == <<"ek", n>>                    \* the prekey (ML-KEM encapsulation key) of node n
+EKe(x) == <<"eke", x[2], x[3]>>         \* the ML-KEM encapsulation key made for the Hello whose X25519 secret is x
 Hash(ek) == <<"h", ek>>                 \* the hash of a prekey
 Ct(coin, ek) == <<"ct", coin, ek>>      \* a KEM ciphertext made with coin to ek
 Dh(x, y) == <<"dh", {x, y}>>
 Kem(coin, ek) == <<"kem", coin, ek>>
 Ck1(ssk, ssx) == <<"ck1", ssk, ssx>>    \* extract(ck0, ss_K || ss_X)
-Ck1R(ckp, ssx) == <<"ck1r", ckp, ssx>>  \* extract(extract(ck0, psk), ss_X)
+Ck1R(ckp, ssk, ssx) == <<"ck1r", ckp, ssk, ssx>>  \* extract(extract(ck0, psk), ss_K || ss_X)
 Hs(ck1, dir, th1) == <<"hs", ck1, dir, th1>>
 Ck2(ck1, th) == <<"ck2", ck1, th>>
 AppK(ck2, dir, th) == <<"app", ck2, dir, th>>
@@ -137,8 +143,8 @@ Th2(th1, id, rcr) == <<"th2", th1, id, rcr>>
 Th3(th2, sig) == <<"th3", th2, sig>>
 Th4(th3, id) == <<"th4", th3, id>>
 Th5(th4, sig) == <<"th5", th4, sig>>
-ThH(v, al, dc, sc, ad, tid, e, cr) == <<"thH", v, al, dc, sc, ad, tid, e, cr>>
-ThR(thh, binder, rsc, e, rcr) == <<"thR", thh, binder, rsc, e, rcr>>
+ThH(v, al, dc, sc, ad, tid, e, ek, cr) == <<"thH", v, al, dc, sc, ad, tid, e, ek, cr>>
+ThR(thh, binder, rsc, e, ct, rcr) == <<"thR", thh, binder, rsc, e, ct, rcr>>
 ThT(thr, tids) == <<"thT", thr, tids>>
 
 (* the attacker can compute t from its own secrets (and from the public values, with a broken half) *)
@@ -148,10 +154,12 @@ Known(t) ==
       [] t[1] = "kem" -> BK \/ t[2][2] = A \/ t[3][2] = A
       [] t[1] = "seed" -> (BX /\ BK) \/ SeedLeak \/ t[2] = A \/ t[3] = A
       [] t[1] = "junk" -> BK
-      [] t[1] \in {"ck1", "ck1r"} -> Known(t[2]) /\ Known(t[3])
+      [] t[1] = "ck1" -> Known(t[2]) /\ Known(t[3])
+      [] t[1] = "ck1r" -> Known(t[2]) /\ Known(t[3]) /\ Known(t[4])
       [] OTHER -> Known(t[2])
 
-(* ---- messages: one record shape, unused fields are NIL ---- *)
+(* ---- messages: one record shape, unused fields are NIL; pk is the KEM key a message carries: the prekey (or its hash)
+   in an Initial, the key made for the Hello in a Hello ---- *)
 BadBlob == [k |-> NIL, ad |-> NIL, id |-> NIL, sig |-> NIL, cr |-> NIL]
 MNil == [ty |-> "nil", form |-> "nil", ver |-> "ok", al |-> Alp(1), dc |-> NIL, sc |-> NIL, of |-> NIL, ad |-> NIL,
          cr |-> NIL, len |-> 0, e |-> NIL, pk |-> NIL, ct |-> NIL, sealed |-> BadBlob, tid |-> NIL,
@@ -291,13 +299,13 @@ IBeginFull(n, st0, x, dcid, short, thh) ==
 (* Initiator::begin_resume with a ticket tk = [tid, psk, peer, al, ad, cr]; ed: this side opted in to early data *)
 IBeginResume(n, st0, x, dcid, tk, ed) ==
     LET e == Pub(x)
-        thh == ThH("ok", st0.al, dcid, st0.sc, tk.ad, tk.tid, e, st0.cr)
+        thh == ThH("ok", st0.al, dcid, st0.sc, tk.ad, tk.tid, e, EKe(x), st0.cr)
         b == Binder(tk.psk, thh)
         ckp == CkPsk(tk.psk)
     IN Ok([st0 EXCEPT !.ph = "resume", !.x = x, !.dc = dcid, !.mode = "resume", !.ckpsk = ckp, !.thh = thh,
                       !.binder = b, !.early = IF ed THEN Early(ckp, thh) ELSE NIL, !.tid = tk.tid, !.ad = tk.ad, !.rcr = tk.cr, !.sends = 1],
           {M([ty |-> "Hello", ver |-> "ok", al |-> st0.al, dc |-> dcid, sc |-> st0.sc, ad |-> tk.ad, tid |-> tk.tid,
-              e |-> e, binder |-> b, cr |-> st0.cr, len |-> LH])},
+              e |-> e, pk |-> EKe(x), binder |-> b, cr |-> st0.cr, len |-> LH])},
           IF ed THEN {"early"} ELSE {})
 
 (* Initiator::new: the dial parameters (short: the responder is known to cache the prekey and the host allows short
@@ -309,14 +317,17 @@ INew(n, k, peer, al, short, tk, ed) ==
     IN IF tk # NoTk THEN IBeginResume(n, st0, x, dcid, tk, ed) ELSE IBeginFull(n, st0, x, dcid, short, NIL)
 
 (* the resumption reply as the initiator computes it, from the secrets of a Hello (x, thh, binder, ckpsk) *)
-RrThr(thh, binder, m) == ThR(thh, binder, m.sc, m.e, m.cr)
-RrCk2(x, ckpsk, thr, m) == Ck2(Ck1R(ckpsk, Dh(x, AtomOf(m.e))), thr)
+RrThr(thh, binder, m) == ThR(thh, binder, m.sc, m.e, m.ct, m.cr)
+(* the KEM secret the key pair of the Hello opens from the reply's ciphertext, the implicit-rejection value when the
+   ciphertext was not made to that key *)
+RrSsk(x, m) == IF m.ct[1] = "ct" /\ m.ct[3] = EKe(x) THEN Kem(m.ct[2], m.ct[3]) ELSE <<"junk", x[2], m.ct>>
+RrCk2(x, ckpsk, thr, m) == Ck2(Ck1R(ckpsk, RrSsk(x, m), Dh(x, AtomOf(m.e))), thr)
 RrConfOK(x, ckpsk, thh, binder, m) ==
     LET thr == RrThr(thh, binder, m)
         ck2 == RrCk2(x, ckpsk, thr, m)
     IN m.conf = Conf(CfkK(ck2, thr), ThT(thr, m.tids))
 
-(* finish_resume: the established session of a resumption whose reply authenticated *)
+(* on_resume_reply: the established session of a resumption whose reply authenticated *)
 IResumed(st, x, ckpsk, thh, binder, rcr, ad, m) ==
     LET thr == RrThr(thh, binder, m)
         ck2 == RrCk2(x, ckpsk, thr, m)
@@ -360,20 +371,21 @@ IHandle(st, n, m) ==
 
 (* Initiator::retransmit: the host's loss timer fired *)
 IRetransmit(n, st) ==
-    IF st.ph = "reply" /\ st.short THEN
+    (* no short Initial while a late resume Reply may still come: it is too short to pay for that Reply *)
+    IF st.ph = "reply" /\ st.short /\ ~st.late.on THEN
         LET s1 == (st.sends + 1) % 3
         IN Ok([st EXCEPT !.sends = s1], {IInitMsg(n, st, s1 # 0)}, {})
     ELSE IF st.ph = "resume" THEN
         IF st.sends + 1 >= 3 THEN
-            (* fall_back: an Initial under the same destination id, the short one when the host allows it; a late
-               resume reply still counts *)
+            (* fall_back: the full Initial under the same destination id, its resends full as well; a late resume reply
+               still counts *)
             LET late == [on |-> TRUE, x |-> st.x, thh |-> st.thh, binder |-> st.binder, ckpsk |-> st.ckpsk,
                          rcr |-> st.rcr, ad |-> st.ad]
-                b == IBeginFull(n, [st EXCEPT !.late = late], <<"f", st.x[2], st.x[3]>>, st.dc, st.short, st.thh)
-            IN Ok([b.st EXCEPT !.mode = "fallback", !.fell = TRUE], b.out, {"rejected"})
+                b == IBeginFull(n, [st EXCEPT !.late = late], <<"f", st.x[2], st.x[3]>>, st.dc, FALSE, st.thh)
+            IN Ok([b.st EXCEPT !.short = st.short, !.mode = "fallback", !.fell = TRUE], b.out, {"rejected"})
         ELSE Ok([st EXCEPT !.sends = st.sends + 1],
                 {M([ty |-> "Hello", ver |-> "ok", al |-> st.al, dc |-> st.dc, sc |-> st.sc, ad |-> st.ad, tid |-> st.tid,
-                    e |-> Pub(st.x), binder |-> st.binder, cr |-> st.cr, len |-> LH])}, {})
+                    e |-> Pub(st.x), pk |-> EKe(st.x), binder |-> st.binder, cr |-> st.cr, len |-> LH])}, {})
     ELSE IF st.ph = "reply" THEN Ok(st, {IInitMsg(n, st, FALSE)}, {})
     ELSE IF st.ph = "done" /\ st.fin # MNil THEN Ok(st, {st.fin}, {})
     ELSE Ok(st, {}, {})
@@ -406,7 +418,8 @@ IKey(st, n, kind) ==
             ck2 == Ck2(st.ck1, th5)
             fin == M([ty |-> "Fin", sealed |-> [k |-> st.hsi, ad |-> st.th3, id |-> n, sig |-> sig, cr |-> NIL]])
         IN [Ok([st EXCEPT !.ph = "done", !.send = AppK(ck2, "I", th5), !.recv = AppK(ck2, "R", th5),
-                          !.res = ResK(ck2, th5), !.cid = CidK(ck2, th5), !.thf = th5, !.fin = fin, !.rcr = NIL, !.est = TRUE],
+                          !.res = ResK(ck2, th5), !.cid = CidK(ck2, th5), !.thf = th5, !.fin = fin, !.rcr = NIL,
+                          !.late = NoLate, !.est = TRUE],
                {fin}, {"est"}) EXCEPT !.sg = {<<n, "initiator", st.th4>>}]
     ELSE IF st.ph \in {"decap", "sign"} /\ kind = "fail" THEN Fatal(st)
     ELSE Drop(st)
@@ -507,7 +520,7 @@ RFinish(st, s, sto, m, cs) ==
 (* Responder::on_repeated_hello: a repeat of the Hello answered; the Reply goes out again within the byte budget.
    The bytes count whether or not the Reply goes out. *)
 RRepeat(st, sto, m) ==
-    LET thh == ThH(m.ver, m.al, m.dc, m.sc, m.ad, m.tid, m.e, m.cr)
+    LET thh == ThH(m.ver, m.al, m.dc, m.sc, m.ad, m.tid, m.e, m.pk, m.cr)
         sp == Sat(st.spent + m.len)
         st1 == [st EXCEPT !.spent = sp]
     IN IF st.thh # thh \/ sp > RB THEN RRes(st1, {}, {}, "drop", sto, {}, {})
@@ -516,19 +529,21 @@ RRepeat(st, sto, m) ==
 (* Responder::on_hello; cs are the id draws of issue_batch, ed: this side opted in to early data *)
 RHello(st, s, sto, m, cs, ed) ==
     LET y == <<"r", s[1], s[2]>>
-        thh == ThH(m.ver, m.al, m.dc, m.sc, m.ad, m.tid, m.e, m.cr)
+        thh == ThH(m.ver, m.al, m.dc, m.sc, m.ad, m.tid, m.e, m.pk, m.cr)
         i0 == FindTid(sto.tks, m.tid)
         t == IF i0 = 0 THEN NoSlot ELSE sto.tks[i0]
         usable == i0 # 0 /\ ~t.exp /\ t.al = m.al /\ t.ad = m.ad /\ Binder(t.psk, thh) = m.binder
         ckp == CkPsk(t.psk)
         eR == Pub(y)
-        thr == ThR(thh, m.binder, RCid(s), eR, RCr(s))
-        ck2 == Ck2(Ck1R(ckp, Dh(y, AtomOf(m.e))), thr)
+        coin == <<"m", s[1], s[2]>>
+        ct == Ct(coin, m.pk)
+        thr == ThR(thh, m.binder, RCid(s), eR, ct, RCr(s))
+        ck2 == Ck2(Ck1R(ckp, Kem(coin, m.pk), Dh(y, AtomOf(m.e))), thr)
         stoR == RemoveSlot(sto, i0)
         is == Issue(stoR.tks, cs, ResK(ck2, thr), RCr(s), t.peer, m.al, t.ad)
         sto1 == [stoR EXCEPT !.tks = is.sl]
         stoRej == IF i0 # 0 /\ t.exp THEN stoR ELSE sto
-        reply == M([ty |-> "RReply", sc |-> RCid(s), e |-> eR, tids |-> is.tids, cr |-> RCr(s), len |-> LR,
+        reply == M([ty |-> "RReply", sc |-> RCid(s), e |-> eR, ct |-> ct, tids |-> is.tids, cr |-> RCr(s), len |-> LR,
                     conf |-> Conf(CfkK(ck2, thr), ThT(thr, is.tids))])
         iss == IssuedOf(is.tids, ResK(ck2, thr), RCr(s), t.peer, m.al, t.ad)
     IN IF st.ph = "failed" THEN RDrop(st, sto)

@@ -79,11 +79,12 @@ Sum(f, S) == IF S = {} THEN 0 ELSE LET x == CHOOSE y \in S : TRUE IN f[x + 1] + 
 Init == g = [i \in 1..(Max(HT) + 1) |-> 0] /\ count = 0
 
 \* what the endpoint records of a flight: a type that starts nothing is not decided on (0); under the floor of its own
-\* type it is refused (0); a forgery of a short Initial or a Hello at its floor or more is dropped by the screening (3),
-\* no session; a full Initial is admitted below the cap (1) and refused at it (0)
+\* type it is refused (0); a forgery of a short Initial at its floor or more is dropped by the screening (3), no session;
+\* a full Initial, and a Hello (the test sends the first part of one, which has no binder to check yet), is admitted
+\* below the cap (1) and refused at it (0)
 Dec(kind, len) ==
     IF ~First(kind) \/ len < Floor(kind, FULL, SHORT, HELLO) THEN 0
-    ELSE IF Forged(kind) THEN 3
+    ELSE IF kind = 2 THEN 3
     ELSE IF Admit(count, kind, len, FALSE, MAX, FULL, SHORT, HELLO) THEN 1 ELSE 0
 CallFlood(t, kind, len, dec) ==
     /\ dec = Dec(kind, len)

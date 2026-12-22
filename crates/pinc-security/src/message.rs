@@ -13,12 +13,14 @@
 //! | 3 | Prekey reject | `echo(16)` |
 //! | 4 | Reply | `scid_R`, `aead(1)`, `e_R(32)`, `ct(1088)`, `sealed`(`lp16`) |
 //! | 5 | Finish | `sealed`(`lp16`) |
-//! | 6 | Resume Hello | `version(1)`, `dcid`, `scid`, `alpn`, `aead(1)`, `tid(16)`, `e_I(32)`, `binder(32)`, `credit(6)` |
-//! | 7 | Resume Reply | `scid_R`, `e_R(32)`, `tickets`, `credit(6)`, `confirm(32)` |
+//! | 6 | Resume Hello | `version(1)`, `dcid`, `scid`, `alpn`, `aead(1)`, `tid(16)`, `e_I(32)`, `ek_I(1184)`, `binder(32)`, `credit(6)` |
+//! | 7 | Resume Reply | `scid_R`, `e_R(32)`, `ct(1088)`, `tickets`, `credit(6)`, `confirm(32)` |
 //! | 8 | Resume reject | `echo(16)` |
 //!
 //! * `aead_offer` is a bit set (bit 0 ChaCha20-Poly1305, bit 1 AES-128-GCM; 1 to 3), `aead` is the tag of one AEAD
 //!   (1 ChaCha20-Poly1305, 2 AES-128-GCM).
+//! * `ek_I` is an ML-KEM-768 encapsulation key made for this one Hello, never the prekey `pk_I`; `ct` is the
+//!   responder's ciphertext to the key of the message it answers.
 //! * `sealed` is an AEAD ciphertext followed by its 16-byte tag. Its plaintext is an identity and a signature:
 //!   `alg(1)`, `pk`(`lp16`, exactly the length of `alg`'s key), `sig`(`lp16`, exactly the length of `alg`'s
 //!   signature), and in a Reply only, `credit(6)` (the responder's credit record). The Reply is sealed under the
@@ -48,9 +50,10 @@ use crate::tickets::TicketBatch;
 pub const FULL_INITIAL_MIN: usize = 1200;
 /// The short Initial is padded to at least this many bytes: 464 x 3 covers the Reply of a 32-byte identity.
 pub const SHORT_INITIAL_MIN: usize = 464;
-/// The length of a resumption Hello that carries the shortest ids and ALPN: the least a well-formed one is. The
-/// message has no padding rule of its own.
-pub const RESUME_HELLO_MIN: usize = 1 + 1 + 1 + 1 + (1 + 1) + 1 + 16 + 32 + 32 + CREDIT_RECORD_LEN;
+/// The length of a resumption Hello that carries the shortest ids and ALPN: the least a well-formed one is.
+const RESUME_HELLO_MIN: usize = 1 + 1 + 1 + 1 + (1 + 1) + 1 + 16 + 32 + KEM_ENCAPS_KEY_LEN + 32 + CREDIT_RECORD_LEN;
+// The Hello needs no padding rule: even the shortest fills a first datagram as a full Initial does.
+const _: () = assert!(RESUME_HELLO_MIN > FULL_INITIAL_MIN);
 /// The length of a reject: its type and the 16-byte echo.
 pub const REJECT_LEN: usize = 1 + 16;
 /// The datagram size the padding rule assumes when it counts the datagrams of a Reply: the transport cuts a flight to
@@ -461,6 +464,8 @@ pub struct ResumeHello<'a> {
     pub tid: [u8; 16],
     /// The initiator's ephemeral X25519 public key.
     pub e: [u8; 32],
+    /// The initiator's ephemeral ML-KEM-768 encapsulation key.
+    pub ek: &'a [u8; KEM_ENCAPS_KEY_LEN],
     /// The binder over the transcript.
     pub binder: [u8; 32],
     /// The initiator's credit record.
@@ -482,6 +487,7 @@ impl<'a> ResumeHello<'a> {
         let aead = read_aead(&mut r)?;
         let tid = r.read_array::<16>()?;
         let e = r.read_array::<32>()?;
+        let ek = read_array(&mut r)?;
         let binder = r.read_array::<32>()?;
         let credit = read_credit(&mut r)?;
         finish(&r)?;
@@ -493,6 +499,7 @@ impl<'a> ResumeHello<'a> {
             aead,
             tid,
             e,
+            ek,
             binder,
             credit,
         })
@@ -511,6 +518,7 @@ impl<'a> ResumeHello<'a> {
         w.put_u8(aead_tag(self.aead))?;
         w.put_slice(&self.tid)?;
         w.put_slice(&self.e)?;
+        w.put_slice(self.ek)?;
         w.put_slice(&self.binder)?;
         write_credit(w, self.credit)
     }
@@ -518,11 +526,13 @@ impl<'a> ResumeHello<'a> {
 
 /// The resume Reply (type 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResumeReply {
+pub struct ResumeReply<'a> {
     /// The responder's connection id.
     pub scid: ConnId,
     /// The responder's ephemeral X25519 public key.
     pub e: [u8; 32],
+    /// The ML-KEM-768 ciphertext to the Hello's encapsulation key.
+    pub ct: &'a [u8; KEM_CIPHERTEXT_LEN],
     /// The new tickets.
     pub tickets: TicketBatch,
     /// The responder's credit record.
@@ -531,16 +541,17 @@ pub struct ResumeReply {
     pub confirm: [u8; 32],
 }
 
-impl ResumeReply {
+impl<'a> ResumeReply<'a> {
     /// Parse a resume Reply.
     ///
     /// # Errors
     /// A [`WireError`] for a wrong type, a length out of range, a short buffer or a trailing byte.
-    pub fn parse(buf: &[u8]) -> Result<Self, WireError> {
+    pub fn parse(buf: &'a [u8]) -> Result<Self, WireError> {
         let mut r = Reader::new(buf);
         read_type(&mut r, MessageType::ResumeReply)?;
         let scid = read_cid(&mut r)?;
         let e = r.read_array::<32>()?;
+        let ct = read_array(&mut r)?;
         let tickets = TicketBatch::read(&mut r)?;
         let credit = read_credit(&mut r)?;
         let confirm = r.read_array::<32>()?;
@@ -548,6 +559,7 @@ impl ResumeReply {
         Ok(Self {
             scid,
             e,
+            ct,
             tickets,
             credit,
             confirm,
@@ -562,6 +574,7 @@ impl ResumeReply {
         w.put_u8(MessageType::ResumeReply as u8)?;
         write_cid(w, &self.scid)?;
         w.put_slice(&self.e)?;
+        w.put_slice(self.ct)?;
         self.tickets.write(w)?;
         write_credit(w, self.credit)?;
         w.put_slice(&self.confirm)

@@ -21,6 +21,7 @@ use pinc_core::{
     MAX_TOKEN_HALF_OPEN, PROMISE_LIFE, PROMISES, Query, RETRIES, Role, Slot, TOKEN_WAIT, TraceEvent,
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
+use pinc_crypto::provider::KEM_ENCAPS_KEY_LEN;
 use pinc_crypto::{Aead, Drbg, IdentityAlg, Keypair, Software};
 use pinc_security::message::{FULL_INITIAL_MIN, Initial, MessageType, PrekeyField, ResumeHello, SHORT_INITIAL_MIN};
 use pinc_security::{
@@ -35,10 +36,14 @@ use pinc_transport::stream::{self, NoSource, Streams};
 use pinc_wire::Writer;
 
 /// An established pair where the server (ML-DSA identity) holds a ticket for the client; the client's second dial is
-/// captured on the wire without reaching the server. Returns the net, the server and the captured first flight.
+/// captured on the wire without reaching the server. The client sends its first flight whole, as in the default
+/// configuration, so the captured datagram is the whole Hello. Returns the net, the server and that datagram.
 fn spoofable_resume() -> (CoreNet, usize, Vec<u8>) {
     let mut net = CoreNet::new(5 * MS_NS);
-    let (s, c) = (net.add_with_alg(1, IdentityAlg::MlDsa65), net.add(2));
+    let (s, c) = (
+        net.add_with_alg(1, IdentityAlg::MlDsa65),
+        net.add_whole_flights(2, IdentityAlg::Ed25519),
+    );
     let (sa, _) = net.connect_pair(c, s, ALPN_A, Role::Other);
     net.run_for(SEC_NS);
     let now = net.now;
@@ -487,10 +492,21 @@ impl Duo {
         Self::with(EndpointConfig::new(5))
     }
 
-    /// A duo whose server runs with `cfg`.
+    /// A duo whose server runs with `cfg`. The dialer sends a first flight whole when it fits, as the default
+    /// configuration does: a Hello in parts is not exempt from the cap.
     fn with(cfg: EndpointConfig) -> Self {
+        Self::with_dialer(cfg, true)
+    }
+
+    /// As [`with`](Self::with); without `whole` the dialer cuts its first flight to the minimum datagram, as on a path
+    /// too narrow for a Hello.
+    fn with_dialer(cfg: EndpointConfig, whole: bool) -> Self {
         let mut net = CoreNet::new(MS_NS);
-        net.add(2);
+        if whole {
+            net.add_whole_flights(2, IdentityAlg::Ed25519);
+        } else {
+            net.add(2);
+        }
         net.capture = true;
         let (srv, addr) = big_server_with(net.now, cfg);
         Self {
@@ -556,7 +572,11 @@ impl Duo {
 
     /// A full handshake that leaves the dialer holding a ticket, then the half-open table filled with forgeries.
     fn with_full_cap() -> Self {
-        let mut d = Self::new();
+        Self::new().fill_cap()
+    }
+
+    fn fill_cap(self) -> Self {
+        let mut d = self;
         let first = d.dial();
         d.hang_up(first);
         let now = d.net.now;
@@ -573,19 +593,24 @@ impl Duo {
 }
 
 #[test]
-fn a_flood_of_forged_initials_is_held_to_the_cap_and_forged_hellos_hold_nothing() {
+fn a_flood_of_forged_first_flights_is_held_to_the_cap_and_hellos_that_do_not_parse_hold_nothing() {
     big_stack(|| {
         let now = 100 * SEC_NS;
-        let (mut ep, addr) = big_server(now);
-        for i in 0..(MAX_HALF_OPEN as u64 + 100) {
-            feed(&mut ep, addr, now, i, craft(i + 1, 1, FULL_INITIAL_MIN));
+        // Full Initials, and Hellos whose first datagram holds a part of them: nothing tells either from a genuine one.
+        for kind in [1, 6] {
+            let (mut ep, addr) = big_server(now);
+            for i in 0..(MAX_HALF_OPEN as u64 + 100) {
+                feed(&mut ep, addr, now, i, craft(i + 1, kind, FULL_INITIAL_MIN));
+            }
+            let ns = ep.node_stats();
+            assert_eq!((ns.half_open, ns.sessions), (MAX_HALF_OPEN, MAX_HALF_OPEN));
+            assert_eq!(ns.dropped_in, 100);
         }
-        let ns = ep.node_stats();
-        assert_eq!((ns.half_open, ns.sessions), (MAX_HALF_OPEN, MAX_HALF_OPEN));
-        assert_eq!(ns.dropped_in, 100);
+        // A Hello that is whole and does not parse.
         let (mut ep, addr) = big_server(now);
         for i in 0..(MAX_HALF_OPEN as u64 + 100) {
-            feed(&mut ep, addr, now, i, craft(i + 1, 6, 300));
+            let cut = first_datagram(i + 1, &forged_hello(i)[..300], FULL_INITIAL_MIN);
+            feed(&mut ep, addr, now, i, cut);
         }
         let ns = ep.node_stats();
         assert_eq!(
@@ -608,6 +633,40 @@ fn a_genuine_resume_connects_while_the_cap_is_full_of_forgeries() {
             "the genuine Hello is exempt and nothing else starts a session"
         );
         assert_eq!(d.srv.node_stats().half_open, MAX_HALF_OPEN);
+    });
+}
+
+/// A Hello in parts has no binder to check until its session collected it, so it takes a place under the cap as a full
+/// Initial does: it resumes while there is one, and with the cap full it comes back behind a retry token and still
+/// resumes.
+#[test]
+fn a_resume_whose_hello_comes_in_parts_is_counted_and_still_resumes() {
+    big_stack(|| {
+        let resumed = |d: &Duo| {
+            d.net.nodes[0].count(|e| {
+                matches!(
+                    e,
+                    Event::Connected { resumed: true, .. } | Event::Answered { resumed: true, .. }
+                )
+            })
+        };
+        let mut d = Duo::with_dialer(EndpointConfig::new(5), false);
+        let first = d.dial();
+        d.hang_up(first);
+        let _ = admissions(&mut d.srv);
+        let second = d.dial();
+        assert_eq!(admissions(&mut d.srv), [(true, false)], "admitted, and not exempt");
+        assert!(resumed(&d) > 0, "it resumed");
+        d.hang_up(second);
+        let mut d = d.fill_cap();
+        let (_, before) = (decisions(&mut d.srv), resumed(&d));
+        d.dial();
+        assert_eq!(
+            decisions(&mut d.srv),
+            [(false, false, false), (true, false, true)],
+            "refused by the full cap, then admitted behind its token"
+        );
+        assert!(resumed(&d) > before, "it resumed behind the token");
     });
 }
 
@@ -734,10 +793,11 @@ fn hello_naming(named: Option<[u8; 16]>, seed: u64) -> Vec<u8> {
         aead: Aead::ChaCha20Poly1305,
         tid,
         e,
+        ek: &[7; KEM_ENCAPS_KEY_LEN],
         binder,
         credit: CreditRecord::NONE,
     };
-    let mut buf = [0u8; 256];
+    let mut buf = [0u8; 2048];
     let mut w = Writer::new(&mut buf);
     hello.write(&mut w).unwrap();
     w.written().to_vec()

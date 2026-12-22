@@ -16,7 +16,11 @@
 (* including ids that are already stored. So the stored ids are unique by  *)
 (* the code, which the invariant UniqueIds checks over every reachable     *)
 (* store. A failure keeps the tickets of the same call that were already   *)
-(* placed (the code stores each ticket as it is drawn).                    *)
+(* placed (the code stores each ticket as it is drawn). The tickets of a   *)
+(* session expire at the instant until, up to which the session may be     *)
+(* resumed (Established::resume_until), and the batch tells the peer the   *)
+(* whole seconds left of it (Left); in its last second a session gives no  *)
+(* ticket.                                                                 *)
 (*                                                                         *)
 (* ClientTickets: one ticket per peer (the newest replaces the older), at  *)
 (* most N peers; accept_batch inserts the tickets of a batch in order, so  *)
@@ -30,7 +34,11 @@
 (*                                                                         *)
 (* Times are integers; a lifetime of L seconds is L * Unit nanoseconds     *)
 (* (Unit = 10^9 in the code; the u64 saturation of the sum is not modelled *)
-(* and is proved in Lean, Tickets.expiryOf).                                *)
+(* and is proved in Lean, Tickets.expiryOf). A ticket that says it lives L *)
+(* seconds is kept until now + L seconds, but never past until, the        *)
+(* instant up to which this side may resume the session it came with       *)
+(* (ClientExp): the peer cannot stretch it. TicketChain.tla has what       *)
+(* follows for a chain of resumptions.                                     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
@@ -46,6 +54,10 @@ Min(a, b) == IF a < b THEN a ELSE b
 MinOf(S) == CHOOSE i \in S : \A j \in S : i <= j
 
 Exp(now, life) == now + life * Unit
+\* the expiry a client gives a ticket that says it lives life seconds, of a session it may resume up to until
+ClientExp(now, life, until) == Min(Exp(now, life), until)
+\* the whole seconds from now to until, which a ticket issued now carries as its lifetime
+Left(now, until) == IF until <= now THEN 0 ELSE (until - now) \div Unit
 
 (* ---- slots and the victim ---- *)
 
@@ -79,25 +91,28 @@ FreshId(slots, ds, k, p) ==
 Put(slots, at, slot) == IF at = 0 THEN slots ELSE [slots EXCEPT ![at] = slot]
 
 \* issue_batch: the ticket drawn for each of k tickets goes to the victim slot (nothing is stored when there is no
-\* slot; the batch then lacks it). Operators take their pieces as arguments because TLC re-evaluates LET definitions.
+\* slot; the batch then lacks it). Every ticket expires at until. Operators take their pieces as arguments because TLC
+\* re-evaluates LET definitions.
 RECURSIVE IssueLoop(_, _, _, _, _, _), IssueStep(_, _, _, _, _, _), IssueFin(_, _, _, _, _, _, _)
 IssueJoin(v, f, rest) ==
     [sv |-> rest.sv, res |-> rest.res,
      batch |-> IF rest.res /= "ok" THEN <<>> ELSE IF v = 0 THEN rest.batch ELSE <<f.tid>> \o rest.batch]
 
-IssueLoop(sv, ds, now, life, k, p) ==
+IssueLoop(sv, ds, now, until, k, p) ==
     IF k = 0 THEN [sv |-> sv, res |-> "ok", batch |-> <<>>]
-    ELSE IssueStep(sv, ds, now, life, k, FreshId(sv.slots, ds, Attempts, p))
+    ELSE IssueStep(sv, ds, now, until, k, FreshId(sv.slots, ds, Attempts, p))
 
-IssueStep(sv, ds, now, life, k, f) ==
+IssueStep(sv, ds, now, until, k, f) ==
     IF f.res /= "ok" THEN [sv |-> sv, res |-> f.res, batch |-> <<>>]
-    ELSE IssueFin(Victim(sv.slots, now), sv, ds, now, life, k, f)
+    ELSE IssueFin(Victim(sv.slots, now), sv, ds, now, until, k, f)
 
-IssueFin(v, sv, ds, now, life, k, f) ==
-    IssueJoin(v, f, IssueLoop([slots |-> Put(sv.slots, v, SSlot(f.tid, Exp(now, life), sv.clock + 1)),
-                               clock |-> sv.clock + 1], ds, now, life, k - 1, f.p))
+IssueFin(v, sv, ds, now, until, k, f) ==
+    IssueJoin(v, f, IssueLoop([slots |-> Put(sv.slots, v, SSlot(f.tid, until, sv.clock + 1)),
+                               clock |-> sv.clock + 1], ds, now, until, k - 1, f.p))
 
-IssueBatch(sv, ds, now, life, count) == IssueLoop(sv, ds, now, life, Min(count, MaxBatch), 1)
+IssueBatch(sv, ds, now, until, count) ==
+    IF Left(now, until) = 0 THEN [sv |-> sv, res |-> "ok", batch |-> <<>>]
+    ELSE IssueLoop(sv, ds, now, until, Min(count, MaxBatch), 1)
 
 SRemove(sv, i) == [sv EXCEPT !.slots[i] = None]
 
@@ -185,8 +200,8 @@ CAccept == \E b \in Batches, now \in Nows : cl' = AcceptSeq(cl, b, now) /\ sv' =
 
 CTake == \E p \in Peers, l \in Alpns, now \in Nows : cl' = Take(cl, p, l, now).cl /\ sv' = sv
 
-SIssue == \E ds \in Streams, now \in Nows, life \in 0..1, count \in 0..MaxBatch :
-              sv' = IssueBatch(sv, ds, now, life, count).sv /\ cl' = cl
+SIssue == \E ds \in Streams, now \in Nows, dt \in Unit..(2 * Unit - 1), count \in 0..MaxBatch :
+              sv' = IssueBatch(sv, ds, now, now + dt, count).sv /\ cl' = cl
 
 SDrop == \E i \in 1..NS : sv' = SRemove(sv, i) /\ cl' = cl
 
@@ -232,13 +247,13 @@ InsertOK(c, tk, now, r) ==
                 ELSE IF Expired(c.slots, now) /= {} THEN at = MinOf(Expired(c.slots, now))
                 ELSE \A j \in Occ(c.slots) \ {at} : c.slots[at].stamp < c.slots[j].stamp
 
-IssueOK(s, d, now, life, r) ==
-    IF ~Fresh(s.slots, d) \/ Len(s.slots) = 0
+IssueOK(s, d, now, until, r) ==
+    IF ~Fresh(s.slots, d) \/ Len(s.slots) = 0 \/ Left(now, until) = 0
     THEN r.sv.slots = s.slots /\ r.batch = <<>>
     ELSE \E at \in 1..Len(s.slots) :
              /\ {i \in 1..Len(s.slots) : r.sv.slots[i] /= s.slots[i]} = {at}
              /\ r.batch = <<d>>
-             /\ r.sv.slots[at] = SSlot(d, Exp(now, life), r.sv.clock)
+             /\ r.sv.slots[at] = SSlot(d, until, r.sv.clock)
              /\ IF Empties(s.slots) /= {} THEN at = MinOf(Empties(s.slots))
                 ELSE IF Expired(s.slots, now) /= {} THEN at = MinOf(Expired(s.slots, now))
                 ELSE \A j \in Occ(s.slots) \ {at} : s.slots[at].stamp < s.slots[j].stamp
@@ -252,16 +267,25 @@ InsertOrder ==
     \A tk \in TicketSet, now \in Nows : \A r \in {Insert(cl, tk, now)} :
         InsertOK(cl, tk, now, r)
 
-\* issue: the same order for the server store, whatever id was drawn
+\* issue: the same order for the server store, whatever id was drawn; every ticket expires at the instant given, and
+\* nothing is issued when less than a second is left
 IssueOrder ==
-    \A d \in Ids, now \in Nows, life \in 0..1 : \A r \in {IssueBatch(sv, <<d>>, now, life, 1)} :
-        IssueOK(sv, d, now, life, r)
+    \A d \in Ids, now \in Nows, dt \in 0..(2 * Unit - 1) : \A r \in {IssueBatch(sv, <<d>>, now, now + dt, 1)} :
+        IssueOK(sv, d, now, now + dt, r)
+
+\* the lifetime a ticket carries never reaches past the instant it was cut from, and is under a second short of it: the
+\* client that counts it from the same instant keeps the ticket no longer than the server does
+LeftFloor ==
+    \A now \in Nows, until \in 0..(3 * Unit) :
+        until >= now => /\ Exp(now, Left(now, until)) <= until
+                        /\ until < Exp(now, Left(now, until) + 1)
+                        /\ \A u2 \in 0..(3 * Unit) : ClientExp(now, Left(now, until), u2) <= Min(until, u2)
 
 \* all of the draws collide: the ticket-id failure, and nothing is stored by a one-ticket call
 CollisionFails ==
     \A ds \in [1..Attempts -> Ids] :
         (\A k \in 1..Attempts : ~Fresh(sv.slots, ds[k]))
-            => \A r \in {IssueBatch(sv, ds, 0, 0, 1)} : r.res = "ticketId" /\ r.sv = sv
+            => \A r \in {IssueBatch(sv, ds, 0, Unit, 1)} : r.res = "ticketId" /\ r.sv = sv
 
 \* take: a ticket taken is for the peer and ALPN, was not expired, and is not taken again
 TakeOnce ==

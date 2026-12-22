@@ -165,6 +165,8 @@ pub(crate) struct World {
     pub client: ClientTickets<512>,
     pub r_alpns: Vec<&'static [u8]>,
     pub tickets_per_session: u8,
+    pub i_lifetime_s: u32,
+    pub r_lifetime_s: u32,
     pub i_credit: CreditRecord,
     pub r_credit: CreditRecord,
     /// Whether each side takes part in 0-RTT.
@@ -200,6 +202,8 @@ impl World {
             i_early_data: true,
             r_early_data: true,
             tickets_per_session: 1,
+            i_lifetime_s: 86_400,
+            r_lifetime_s: 86_400,
             i_credit: CreditRecord::NONE,
             r_credit: CreditRecord::NONE,
         }
@@ -232,6 +236,7 @@ impl World {
                 prekey: &prekey,
                 peer_has_prekey,
                 ticket,
+                ticket_lifetime_s: self.i_lifetime_s,
                 early_data: self.i_early_data,
                 credit: self.i_credit,
             },
@@ -251,6 +256,7 @@ impl World {
             AlpnList::new(&self.r_alpns).unwrap(),
         );
         cfg.tickets_per_session = self.tickets_per_session;
+        cfg.ticket_lifetime_s = self.r_lifetime_s;
         cfg.credit = self.r_credit;
         cfg.early_data = self.r_early_data;
         Responder::new(cfg)
@@ -352,7 +358,7 @@ impl World {
             drbg: &mut self.r_drbg,
         };
         for _ in 0..n.div_ceil(4) {
-            let batch = self.stores.tickets.issue_batch(&mut env, r, 4, 86_400).unwrap();
+            let batch = self.stores.tickets.issue_batch(&mut env, r, 4).unwrap();
             let mut bytes = [0u8; 81];
             let len = batch.encode(&mut bytes).unwrap();
             self.client.accept_bytes(i, &bytes[..len], self.now).unwrap();

@@ -74,16 +74,17 @@ def countOf : List (Option Sl) → Nat
 /-- A message type that starts a session: 1 a full Initial, 2 a short Initial, 6 a resumption Hello. -/
 def isFirst (kind : Nat) : Bool := kind == 1 || kind == 2 || kind == 6
 
-/-- A short Initial or a Hello a forger sends is one the responder would only reject or not answer (a prekey this node
-does not hold, a ticket that does not open, a message that does not parse): it gets no session. -/
+/-- A short Initial or a Hello a forger sends whole in its first packet is one the responder would only reject or not
+answer (a prekey this node does not hold, a ticket that does not open, a message that does not parse): it gets no
+session. A Hello whose first packet holds a part of it goes to the cap as a full Initial does. -/
 def forged (kind : Nat) : Bool := kind == 2 || kind == 6
 
 /-- The cap the counted sessions meet when the host left `room` places to accept sessions: the code's, or half of the
 room, rounded up, when that is less (`rx.rs` `unrouted`). -/
 def halfCap (max room : Nat) : Nat := min max (room / 2 + room % 2)
 
-/-- The size floor of a first message type: the least a first packet of the type is (a Hello has no padding of its
-own: the length of the shortest Hello there is). -/
+/-- The size floor of a first message type: the least a first packet of the type is (a Hello's is a full Initial's: both
+carry an ML-KEM-768 encapsulation key). -/
 def floor (p : P) (kind : Nat) : Nat :=
   if kind = 1 then p.full else if kind = 2 then p.short else if kind = 6 then p.hello else 0
 

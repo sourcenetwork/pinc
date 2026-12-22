@@ -509,6 +509,7 @@ where
                 prekey: params.prekey,
                 peer_has_prekey: params.peer_has_prekey,
                 ticket: params.ticket,
+                ticket_lifetime_s: params.ticket_lifetime_s,
                 early_data,
                 credit,
             },

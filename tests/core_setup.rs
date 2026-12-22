@@ -6,6 +6,9 @@
 //! more when its handshake round trip is under 20 ms (the dialer waits for the server's READY); a resumed one needs a
 //! single round trip (the Hello with its 0-RTT data, then the Reply and the answer). The median must stay within that
 //! many round trips at the largest extra delay of every crossing: 6.4 (9.6 under 20 ms) and 3.2 one-way delays.
+//!
+//! A dial that resumes gives up after four unanswered flights (3 s), each of two datagrams on this path: at 5% loss a
+//! few in a thousand do, and count as the longest wait there is. A new one keeps trying and always gets its answer.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -19,6 +22,8 @@ use pinc_core::{Command, Event, Role, SessionId, Value};
 use pinc_tests::*;
 
 const SEEDS: u64 = 200;
+/// The time of a dial that ended without an answer.
+const NO_ANSWER: u64 = 30 * SEC_NS;
 
 /// Write one byte on a new stream of session `s` of node `a` if the session reports Connected; returns whether it did.
 fn write_when_connected(net: &mut CoreNet, a: usize, s: SessionId) -> bool {
@@ -47,7 +52,7 @@ fn write_when_connected(net: &mut CoreNet, a: usize, s: SessionId) -> bool {
 
 /// Dial from `a` to `b`, write one byte as soon as the session reports Connected (at once, with the first flight,
 /// when resuming towards a peer the dialer may reach), answer it with one byte, and return the session and the time
-/// from the dial to the answer.
+/// from the dial to the answer, [`NO_ANSWER`] when the dial ended without one.
 fn first_byte(net: &mut CoreNet, a: usize, b: usize) -> (SessionId, u64) {
     for n in &mut net.nodes {
         n.events.clear();
@@ -81,8 +86,14 @@ fn first_byte(net: &mut CoreNet, a: usize, b: usize) -> (SessionId, u64) {
         }
         n.nodes[a].read.values().any(|v| !v.is_empty())
     });
-    assert!(ok, "no answer within 30 s");
-    (sa, net.now - t0)
+    if ok {
+        return (sa, net.now - t0);
+    }
+    assert!(
+        net.nodes[a].saw(|e| matches!(e, Event::Closed { session, .. } if *session == sa)),
+        "no answer within 30 s, and the dial did not end either"
+    );
+    (sa, NO_ANSWER)
 }
 
 /// One seed: a new session, then a resumed one on the same path.
@@ -121,6 +132,11 @@ fn the_median_setup_takes_its_round_trips_on_a_lossy_reordering_path() {
             let new_crossings = if 2 * delay < 20 * MS_NS { 6 } else { 4 };
             for (name, v, crossings) in [("new", &mut new, new_crossings), ("resumed", &mut resumed, 2)] {
                 v.sort_unstable();
+                let ended = v.iter().filter(|t| **t == NO_ANSWER).count() as u64;
+                assert!(
+                    if name == "new" { ended == 0 } else { ended * 50 <= SEEDS },
+                    "{name}: {ended} of {SEEDS} dials ended without an answer"
+                );
                 let bound = crossings * delay * 16 / 10;
                 eprintln!(
                     "one-way {} us, {name}: p10 {} p25 {} median {} p75 {} p90 {} max {} us (median bound {} us)",

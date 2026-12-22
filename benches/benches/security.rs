@@ -109,6 +109,7 @@ impl Rig {
                 prekey: &prekey,
                 peer_has_prekey: short,
                 ticket,
+                ticket_lifetime_s: 86_400,
                 early_data: true,
                 credit: CreditRecord::NONE,
             },
@@ -204,7 +205,7 @@ fn bench_handshakes(c: &mut Criterion) {
                         now: 1,
                         drbg: r_drbg,
                     };
-                    let batch = stores.tickets.issue_batch(&mut env, &r_est, 1, 3600).unwrap();
+                    let batch = stores.tickets.issue_batch(&mut env, &r_est, 1).unwrap();
                     client.accept_batch(&i_est, &batch, 1);
                     client.take(&r_id.node_id(), ALPN, 1).unwrap()
                 },

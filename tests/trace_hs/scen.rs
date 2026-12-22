@@ -611,7 +611,7 @@ fn late_reply(c: &mut Ctx) {
                 }
             }
             // a forgery changes nothing, the original reply completes the resumption and the key request is gone
-            for fld in ["conf", "e", "tids", "cr", "sc"] {
+            for fld in ["conf", "e", "ct", "tids", "cr", "sc"] {
                 let (r, d) = sim.i_recv(is, &flip_field(&p, fld));
                 assert!(is_dropped(&r) && d.est.is_none() && d.req.is_none() && d.sends.is_empty());
             }
@@ -674,7 +674,7 @@ fn resent(c: &mut Ctx) {
             assert_eq!(d.sends, vec![p.clone()]);
             more += 1;
         }
-        assert!(more > 5);
+        assert!(more > 2, "Hellos leave room for the Initials that follow them");
         // an Initial under other ids is not answered
         let (_, other) = sim.start(1, 1, false, false);
         assert!(is_dropped(&sim.r_recv(rs, &ex(&other[0])).0));
@@ -704,8 +704,8 @@ fn resent(c: &mut Ctx) {
         }
         assert!(is_dropped(&sim.r_recv(rs, &ex(&first[0])).0));
     });
-    // an Initial of the short form under the same ids is answered too; the model has no way to say a message whose
-    // form the machine never produces under those ids, so it is run and asserted only
+    // an Initial of the short form under the same ids is under a third of the Reply and is not answered; the model has
+    // no way to say a message whose form the machine never produces under those ids, so it is run and asserted only
     unrecorded(|sim| {
         sim.setup_full(1);
         let scid = ConnId::new(b"I.shared").unwrap();
@@ -717,7 +717,7 @@ fn resent(c: &mut Ctx) {
         assert_eq!(short[0][0], 2);
         assert_eq!(Initial::parse(&short[0]).unwrap().dcid, hello_of(&first[0]).dcid);
         let (r, d) = sim.r_recv(rs, &ex(&short[0]));
-        assert!(r.is_ok() && d.sends == vec![p]);
+        assert!(is_dropped(&r) && d.sends.is_empty() && p.len() > 3 * short[0].len());
     });
 }
 

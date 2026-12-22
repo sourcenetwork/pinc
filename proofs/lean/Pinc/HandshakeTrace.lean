@@ -93,7 +93,7 @@ def forge (b : Msg) (fld : String) (mid : Nat) : Except String Msg :=
   | "of" => pure { b with of := off att }
   | "cr" => pure { b with cr := crd att }
   | "e" => pure { b with e := pub ⟨4, att, mid⟩ }
-  | "pk" => pure { b with pk := if b.form == .full then ek (1000000 + mid) else hash (ek (1000000 + mid)) }
+  | "pk" => pure { b with pk := if b.form == .short then hash (ek (1000000 + mid)) else ek (1000000 + mid) }
   | "ct" => pure { b with ct := ct ⟨3, att, mid⟩ (ek att) }
   | "sealed" => pure { b with sealed := BadBlob }
   | "tid" => pure { b with tid := tidT (1000000 + mid) }
@@ -136,7 +136,8 @@ def mpairs (m : Msg) (rec : J) : Except String (List (Term × Int)) := do
   let echo ← intF rec "echo"
   let hpk ← intF rec "hpk"
   let pk ← intF rec "pk"
-  pure ([(m.e, e), (m.ct, c), (m.echo, echo)] ++ (if m.ty == .init then [(hpkOf m, hpk), (m.pk, pk)] else []))
+  pure ([(m.e, e), (m.ct, c), (m.echo, echo)] ++ (if m.ty == .init then [(hpkOf m, hpk), (m.pk, pk)] else [])
+    ++ (if m.ty == .hello then [(m.pk, pk)] else []))
 
 /-- TraceHandshake `MsgOK`. -/
 def msgOK (m : Msg) (rec : J) : Except String Unit := do

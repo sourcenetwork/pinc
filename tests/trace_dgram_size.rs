@@ -5,13 +5,13 @@
 //! A record carries the inputs of the call (the path's datagram size, the interface MTU and family, the caller's
 //! buffer, the amplification room, the probe size, the size of a whole flight, the padding the handshake owed) and
 //! what it wrote (the handshake fragment, the application packet, the padding and the length returned). Runs: a
-//! resumed dial with early data behind a whole flight, a fresh dial for every interface MTU and family with the
+//! resumed dial with early data behind a Hello that leaves whole and behind one cut in two, a fresh dial for every interface MTU and family with the
 //! flight split on and off and path MTU probes on, fresh dials into buffers smaller than the padding a first
 //! flight owes, and seeded random runs.
 //!
 //! The test asserts, without the model: every exchange completes; a datagram is its parts; none exceeds the buffer or
 //! the amplification room; without a probe a datagram with application data fits the path's size; and the runs show
-//! data behind a whole flight, a probe above the path's size, a whole flight above it, a padding-only datagram and a
+//! data behind the end of a flight, a probe above the path's size, a whole flight above it, a padding-only datagram and a
 //! call that wrote nothing. The trace is written to the directory in `PINC_TRACE_DIR` when it is set; otherwise
 //! nothing is written.
 #![allow(
@@ -144,7 +144,7 @@ fn check(r: &DgramRecord, seen: &mut Seen) {
         r.probe > 0 || r.app == 0 || r.hs + r.app <= p,
         "an application packet past the path's size: {r:?}"
     );
-    seen.behind |= r.flight > 0 && r.hs > 0 && r.app > 0;
+    seen.behind |= r.hs > 0 && r.app > 0;
     seen.probe_big |= r.probe > 0 && r.len > p;
     seen.whole_big |= r.len > p && r.probe == 0;
     seen.pad_only |= r.hs == 0 && r.app == 0 && r.pad > 0;
@@ -162,9 +162,13 @@ fn dgram_size_traces() {
                 line(out, r);
             }
         };
-        for (i, len) in [0usize, 100, 1200, 4000].into_iter().enumerate() {
+        for (i, (len, split)) in [0usize, 100, 1200, 4000]
+            .into_iter()
+            .flat_map(|l| [true, false].map(move |s| (l, s)))
+            .enumerate()
+        {
             let mut w = World::early(IdentityAlg::Ed25519);
-            w.cfg.flight_split = true;
+            w.cfg.flight_split = split;
             w.cfg.probe_mtu = false;
             run(
                 exchange(&mut w, true, len, 10 * MS, (1500, false), 7 + i as u64, BUF),
@@ -220,7 +224,7 @@ fn dgram_size_traces() {
             let resumed = rng.next_u64() % 2 == 1;
             run(exchange(&mut w, resumed, len, delay, (mtu, v6), 200 + s, BUF), &mut out);
         }
-        assert!(seen.behind, "no data behind a whole flight");
+        assert!(seen.behind, "no data behind the end of a flight");
         assert!(seen.probe_big, "no probe above the path's size");
         assert!(seen.whole_big, "no whole flight above the path's size");
         assert!(seen.pad_only, "no padding-only datagram");

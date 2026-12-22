@@ -62,8 +62,8 @@ pre-shared key and Hello, a finished resumption has its keys derived from the st
 fallen-back Hello are kept in `late`. -/
 structure ILoc (st : IState) : Prop where
   early : st.early = nil ∨ st.early = early st.ckpsk st.thh
-  done : st.ph = .done → st.resumed = true → ∃ D b rsc e, st.res = res (ck2 (ck1r st.ckpsk D) st.thf) st.thf ∧
-    st.thf = thR st.thh b rsc e st.pcr
+  done : st.ph = .done → st.resumed = true → ∃ S D b rsc e c, st.res = res (ck2 (ck1r st.ckpsk S D) st.thf) st.thf ∧
+    st.thf = thR st.thh b rsc e c st.pcr
   none : st.ph = .none → st.thh = nil
   late : (st.ph = .reply ∨ st.ph = .decap ∨ st.ph = .sign) → st.late.on = true →
     st.late.ckpsk = st.ckpsk ∧ st.late.rcr = st.rcr ∧ st.late.thh = st.thh ∧ st.late.binder = st.binder
@@ -156,11 +156,11 @@ theorem ILoc_ihandle (s : Nat × Nat) (st : IState) (m : Msg) (hI : ICl s st) (h
   · rw [c1]; exact ⟨h.early, fun hh => by simp at hh, fun hh => by simp at hh, fun _ hl => h.late (Or.inl hp) hl⟩
   · rw [c1]; exact ⟨h.early, h.done, h.none, h.late⟩
   · rw [c1]
-    exact ⟨h.early, fun _ _ => ⟨Dh st.x (atomOf m.e), st.binder, m.sc, m.e, rfl, rfl⟩,
+    exact ⟨h.early, fun _ _ => ⟨DecapE st.x m.ct, Dh st.x (atomOf m.e), st.binder, m.sc, m.e, m.ct, rfl, rfl⟩,
       fun hh => by simp [IResumed] at hh, fun hh => by simp [IResumed] at hh⟩
   · rw [c1]
     have hl' := h.late (by rcases hp with hp | hp | hp <;> simp [hp]) hl
-    refine ⟨h.early, fun _ _ => ⟨Dh st.late.x (atomOf m.e), st.late.binder, m.sc, m.e, ?_, ?_⟩,
+    refine ⟨h.early, fun _ _ => ⟨DecapE st.late.x m.ct, Dh st.late.x (atomOf m.e), st.late.binder, m.sc, m.e, m.ct, ?_, ?_⟩,
       fun hh => by simp [IResumed] at hh, fun hh => by simp [IResumed] at hh⟩
     · simp only [IResumed, RrCk2, RrThr, hl'.1]
     · simp only [IResumed, RrThr, hl'.2.2.1]
@@ -566,7 +566,7 @@ theorem rthh_ne {g : G} (h3 : Inv3 g) (r : Nat × Nat) (hres : (g.rst r).resumed
     rcases (h3.rc r).resFlag hres with h | h
     · exact Or.inl h
     · exact Or.inr ⟨h, hres⟩)
-  obtain ⟨p, e, hth, -⟩ := hr
+  obtain ⟨p, e, q, hth, -⟩ := hr
   rw [hth]; intro h; cases h
 
 theorem hauth_step {K C : Nat} {g g' : G} (hr : Reach K C g) (h4 : Inv4 g) (hs : Step g g') :

@@ -2,6 +2,7 @@
 //! the times to run the timers at.
 
 use pinc_core::{Command, Event, Role, SessionId};
+use pinc_crypto::IdentityAlg;
 use pinc_security::{KeyHandle, LocalIdentity};
 use pinc_tests::*;
 use pinc_transport::packet::LongHeader;
@@ -52,7 +53,8 @@ pub fn damage(d: &mut [u8]) {
 impl Duo {
     pub fn new(run: u32) -> Self {
         let mut net = CoreNet::new(MS_NS);
-        net.add(2);
+        // Whole first flights, as the default configuration sends them: a Hello in parts is not exempt from the cap.
+        net.add_whole_flights(2, IdentityAlg::Ed25519);
         net.capture = true;
         let r = Rec::new(net.now, run);
         Self {

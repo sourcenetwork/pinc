@@ -504,6 +504,7 @@ impl World {
                 prekey: &prekey,
                 peer_has_prekey: self.short,
                 ticket,
+                ticket_lifetime_s: 86_400,
                 path: PathId(1),
                 path_info: PathInfo::default(),
             },

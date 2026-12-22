@@ -52,6 +52,9 @@ use pinc_tests::SplitMix64;
 const NS: u64 = 1_000_000_000;
 /// The times of the world: a ticket of lifetime 1 s accepted at 0 expires after 10^9.
 const NOWS: [u64; 6] = [0, 1, 2, NS, NS + 1, NS + 2];
+/// How long the sessions of the runs may still be resumed: nothing, half a second, a second, a second and an eighth (from
+/// the last of [`NOWS`] that is still a number TLC reads, below 2^31).
+const LEFTS: [u64; 4] = [0, NS / 2, NS, NS + NS / 8];
 const ALPNS: [&[u8]; 2] = [b"pinc/1", b"pinc/2"];
 const ALGS: [IdentityAlg; 4] = [
     IdentityAlg::Ed25519,
@@ -216,7 +219,14 @@ fn peer(k: usize) -> NodeId {
     }
 }
 
-fn session(peer: NodeId, alpn: &[u8], aead: Aead, resume: u8, peer_credit: CreditRecord) -> Established {
+fn session(
+    peer: NodeId,
+    alpn: &[u8],
+    aead: Aead,
+    resume: u8,
+    peer_credit: CreditRecord,
+    resume_until: u64,
+) -> Established {
     Established {
         peer,
         alpn: Alpn::new(alpn).unwrap(),
@@ -228,6 +238,7 @@ fn session(peer: NodeId, alpn: &[u8], aead: Aead, resume: u8, peer_credit: Credi
         resume: Secret::new([resume; 32]),
         tickets: TicketBatch::new(),
         resumed: false,
+        resume_until,
         peer_credit,
         local_credit: CreditRecord::NONE,
         remembered_credit: CreditRecord::NONE,
@@ -248,6 +259,8 @@ struct Seen {
     takes_wrong_alpn: u32,
     replaced_same_peer: u32,
     evicted_full: u32,
+    capped: u32,
+    issue_too_late: u32,
     exports: u32,
     exports_small: u32,
     restores_ok: u32,
@@ -298,6 +311,7 @@ fn client_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
                     aead,
                     u8::try_from(1 + pick(&mut rng, 3)).unwrap(),
                     credit,
+                    now + LEFTS[pick(&mut rng, LEFTS.len())],
                 );
                 let mut batch = TicketBatch::new();
                 let mut lives = vec![];
@@ -323,7 +337,8 @@ fn client_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
                     let mut s1 = ClientTickets::<1>::new();
                     s1.accept_batch(&sess, &one, now);
                     let ent = snapshot(&s1).remove(0);
-                    assert_eq!(ent.exp, expiry(now, *life));
+                    assert_eq!(ent.exp, expiry(now, *life).min(sess.resume_until));
+                    seen.capped += u32::from(ent.exp < expiry(now, *life));
                     es.push(ent.json(ids, *life));
                 }
                 let snap = snapshot(&store);
@@ -334,7 +349,7 @@ fn client_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
                         .expect("a store with a slot keeps the last ticket of the batch");
                     let want = batch.entries().last().unwrap();
                     assert_eq!(last.tid, want.tid);
-                    assert_eq!(last.exp, expiry(now, want.lifetime_s));
+                    assert_eq!(last.exp, expiry(now, want.lifetime_s).min(sess.resume_until));
                     assert_eq!(
                         snap.iter()
                             .filter(|s| s.node == sess.peer.bytes && s.alg == sess.peer.alg.tag())
@@ -353,7 +368,8 @@ fn client_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
                 assert_eq!(store.len(), snap.len());
                 assert!(store.len() <= N);
                 out.push(format!(
-                    r#"{{"t":"cacc","run":{run},"now":{now},"b":[{}],"snap":{},"len":{},"via":"{}"}}"#,
+                    r#"{{"t":"cacc","run":{run},"now":{now},"u":{},"b":[{}],"snap":{},"len":{},"via":"{}"}}"#,
+                    sess.resume_until,
                     es.join(","),
                     ents_json(&snap, ids),
                     store.len(),
@@ -362,7 +378,14 @@ fn client_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
             }
             4 => {
                 // accept_bytes of bytes that are not exactly one batch: nothing is stored
-                let sess = session(peer(0), ALPNS[0], Aead::ChaCha20Poly1305, 1, CreditRecord::NONE);
+                let sess = session(
+                    peer(0),
+                    ALPNS[0],
+                    Aead::ChaCha20Poly1305,
+                    1,
+                    CreditRecord::NONE,
+                    now + NS,
+                );
                 let mut batch = TicketBatch::new();
                 batch.push(TicketEntry {
                     tid: [9; 16],
@@ -618,10 +641,10 @@ fn server_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
     let mut store = ServerTickets::<N>::new();
     out.push(format!(r#"{{"t":"snew","run":{run},"n":{N}}}"#));
     let provider = Software;
-    let sess = session(peer(1), ALPNS[0], Aead::Aes128Gcm, 7, CreditRecord::NONE);
     for _ in 0..ops {
         let now = NOWS[usize::try_from(rng.next_u64() % NOWS.len() as u64).unwrap()];
-        let life = u32::try_from(rng.next_u64() % 2).unwrap();
+        let until = now + LEFTS[usize::try_from(rng.next_u64() % LEFTS.len() as u64).unwrap()];
+        let sess = session(peer(1), ALPNS[0], Aead::Aes128Gcm, 7, CreditRecord::NONE, until);
         let count = usize::try_from(rng.next_u64() % 6).unwrap();
         let sd = u8::try_from(1 + rng.next_u64() % 3).unwrap();
         // the 32 draws this seed gives: the most issue_batch can consume (MAX_BATCH tickets of ID_ATTEMPTS draws)
@@ -641,7 +664,7 @@ fn server_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
             now,
             drbg: &mut drbg,
         };
-        let res = store.issue_batch(&mut env, &sess, count, life);
+        let res = store.issue_batch(&mut env, &sess, count);
         let (ok, batch): (bool, Vec<u32>) = match &res {
             Ok(b) => (true, b.entries().iter().map(|e| ids.id('t', 0, &e.tid)).collect()),
             Err(e) => {
@@ -651,7 +674,12 @@ fn server_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
             }
         };
         if let Ok(b) = &res {
-            assert!(b.entries().iter().all(|e| e.lifetime_s == life));
+            let left = (until - now) / NS;
+            assert!(b.entries().iter().all(|e| u64::from(e.lifetime_s) == left));
+            if left == 0 {
+                assert_eq!((b.entries(), store.len()), (&[][..], before));
+                seen.issue_too_late += u32::from(count > 0);
+            }
             assert!(b.entries().len() <= count.min(4));
             if N == 0 {
                 assert_eq!(b.entries(), []);
@@ -677,7 +705,7 @@ fn server_run<const N: usize>(run: u32, ops: usize, seed: u64, ids: &mut Ids, ou
         let ds: Vec<String> = draws.iter().map(u32::to_string).collect();
         let bs: Vec<String> = batch.iter().map(u32::to_string).collect();
         out.push(format!(
-            r#"{{"t":"siss","run":{run},"now":{now},"lf":{life},"cnt":{count},"draws":[{}],"ok":{ok},"batch":[{}],"len":{}}}"#,
+            r#"{{"t":"siss","run":{run},"now":{now},"u":{until},"cnt":{count},"draws":[{}],"ok":{ok},"batch":[{}],"len":{}}}"#,
             ds.join(","),
             bs.join(","),
             store.len()
@@ -690,7 +718,7 @@ fn server_collision<const N: usize>(run: u32, ids: &mut Ids, out: &mut Vec<Strin
     let mut store = ServerTickets::<N>::new();
     out.push(format!(r#"{{"t":"snew","run":{run},"n":{N}}}"#));
     let provider = Software;
-    let sess = session(peer(0), ALPNS[1], Aead::ChaCha20Poly1305, 9, CreditRecord::NONE);
+    let sess = session(peer(0), ALPNS[1], Aead::ChaCha20Poly1305, 9, CreditRecord::NONE, NS);
     let sd = 5u8;
     let mut shadow = Drbg::new(&[sd; 32]);
     let mut senv = Env {
@@ -717,7 +745,7 @@ fn server_collision<const N: usize>(run: u32, ids: &mut Ids, out: &mut Vec<Strin
             drbg: &mut drbg,
         };
         let cnt = if step < 2 { 4 } else { 1 };
-        let res = store.issue_batch(&mut env, &sess, cnt, 1);
+        let res = store.issue_batch(&mut env, &sess, cnt);
         let (ok, batch): (bool, Vec<u32>) = match &res {
             Ok(b) => (true, b.entries().iter().map(|e| ids.id('t', 0, &e.tid)).collect()),
             Err(e) => {
@@ -737,7 +765,7 @@ fn server_collision<const N: usize>(run: u32, ids: &mut Ids, out: &mut Vec<Strin
             .collect();
         let bs: Vec<String> = batch.iter().map(u32::to_string).collect();
         out.push(format!(
-            r#"{{"t":"siss","run":{run},"now":0,"lf":1,"cnt":{cnt},"draws":[{}],"ok":{ok},"batch":[{}],"len":{}}}"#,
+            r#"{{"t":"siss","run":{run},"now":0,"u":{NS},"cnt":{cnt},"draws":[{}],"ok":{ok},"batch":[{}],"len":{}}}"#,
             ds.join(","),
             bs.join(","),
             store.len()
@@ -794,6 +822,14 @@ fn trace_stores() {
         "no ticket ever replaced the ticket of its peer"
     );
     assert!(seen.evicted_full > 0, "no ticket ever made room in a full store");
+    assert!(
+        seen.capped > 0,
+        "no ticket ever claimed to live longer than its session may be resumed"
+    );
+    assert!(
+        seen.issue_too_late > 0,
+        "no issue ever came in the last second of a session"
+    );
     assert!(
         seen.exports > 0 && seen.exports_small > 0,
         "exports never both fit and overflow the buffer"
