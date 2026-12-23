@@ -37,7 +37,7 @@ pub struct Identity<S = SoftwareStore> {
     public: Rc<[u8]>,
     /// The seed of the software key the broadcast layer signs with, when the identity was made from a seed this crate
     /// holds; given up once, by [`take_signer`](Self::take_signer). A key pair is far larger than a seed.
-    seed: Option<[u8; 32]>,
+    seed: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl<S> core::fmt::Debug for Identity<S> {
@@ -59,7 +59,19 @@ impl Identity {
     /// [`ErrorKind::Config`] if the store cannot start or the seed is refused.
     #[cfg(feature = "std")]
     pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
-        Self::in_store(SoftwareStore::new().map_err(key_error)?, seed)
+        Self::from_seed_alg(IdentityAlg::Ed25519, seed)
+    }
+
+    /// The identity of the key of algorithm `alg` made from `seed`, held in a new in-memory store. The endpoint's
+    /// handshakes, its topic messages and [`sign`](Self::sign) all use that algorithm. `seed` is
+    /// [`IdentityAlg::seed_len`] bytes: 64 for [`IdentityAlg::Hybrid`] (the Ed25519 seed, then the ML-DSA seed), 32
+    /// for the others. Making an ML-DSA or hybrid key takes several hundred KiB of stack. Only with the `std` feature.
+    ///
+    /// # Errors
+    /// [`ErrorKind::Config`] if the store cannot start or the seed is refused.
+    #[cfg(feature = "std")]
+    pub fn from_seed_alg(alg: IdentityAlg, seed: &[u8]) -> Result<Self> {
+        Self::in_store_alg(SoftwareStore::new().map_err(key_error)?, alg, seed)
     }
 
     /// As `from_seed`, in a store whose random bytes come from a generator seeded with `entropy`:
@@ -100,12 +112,16 @@ impl Identity {
     }
 
     /// The identity of the Ed25519 key made from `seed`, held in `store`.
-    pub(crate) fn in_store(mut store: SoftwareStore, seed: &[u8; 32]) -> Result<Self> {
-        let kp = Keypair::from_seed(IdentityAlg::Ed25519, seed)
-            .map_err(|_| Error::config("the identity seed is not valid"))?;
+    pub(crate) fn in_store(store: SoftwareStore, seed: &[u8; 32]) -> Result<Self> {
+        Self::in_store_alg(store, IdentityAlg::Ed25519, seed)
+    }
+
+    /// The identity of the key of algorithm `alg` made from `seed`, held in `store`.
+    fn in_store_alg(mut store: SoftwareStore, alg: IdentityAlg, seed: &[u8]) -> Result<Self> {
+        let kp = Keypair::from_seed(alg, seed).map_err(|_| Error::config("the identity seed is not valid"))?;
         let handle = store.insert(kp);
         let mut id = Self::from_store(store, handle)?;
-        id.seed = Some(*seed);
+        id.seed = Some(Zeroizing::new(seed.to_vec()));
         Ok(id)
     }
 }
@@ -130,10 +146,8 @@ impl<S: KeyStore> Identity<S> {
     /// The software key the node's broadcast layer signs with, given up once: `None` for an identity that lives in a
     /// key store the crate cannot take a key out of, or after the key was taken.
     pub(crate) fn take_signer(&mut self) -> Option<Box<Keypair>> {
-        let mut seed = self.seed.take()?;
-        let key = Keypair::from_seed(IdentityAlg::Ed25519, &seed).ok().map(Box::new);
-        seed.fill(0);
-        key
+        let seed = self.seed.take()?;
+        Keypair::from_seed(self.node.alg, &seed).ok().map(Box::new)
     }
 
     /// The node id.
@@ -343,6 +357,41 @@ mod tests {
         let _ = p.decapsulate(newest, &[]);
         assert!(!p.due(4));
         assert!(p.due(3 + PREKEY_LIFE), "its lifetime");
+    }
+
+    /// Every algorithm: the identity is the key pair's of the same seed, it signs as that key, and the key it gives the
+    /// broadcast layer is the same one, once.
+    #[cfg(feature = "std")]
+    #[test]
+    fn an_identity_from_a_seed_keeps_its_algorithm_for_the_broadcast_layer() {
+        for tag in 1..=4 {
+            let alg = IdentityAlg::from_tag(tag).unwrap();
+            let seed: Vec<u8> = (1..).take(alg.seed_len()).collect();
+            let key = Keypair::from_seed(alg, &seed).unwrap();
+            let mut id = Identity::from_seed_alg(alg, &seed).unwrap();
+            assert_eq!(id.node_id(), key.node_id(), "{alg:?}");
+            let sig = id.sign(b"message").unwrap();
+            pinc_crypto::identity::verify(alg, id.public_key(), b"message", &sig).unwrap();
+            let signer = id.take_signer().unwrap();
+            assert_eq!(
+                signer.node_id(),
+                id.node_id(),
+                "the broadcast layer signs as another node: {alg:?}"
+            );
+            assert!(id.take_signer().is_none(), "{alg:?}");
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_seed_of_the_wrong_length_for_its_algorithm_is_refused() {
+        for tag in 1..=4 {
+            let alg = IdentityAlg::from_tag(tag).unwrap();
+            for len in [0, alg.seed_len() - 1, alg.seed_len() + 1] {
+                let e = Identity::from_seed_alg(alg, &[1; 65][..len]).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Config, "{alg:?} with {len} bytes");
+            }
+        }
     }
 
     #[test]

@@ -136,7 +136,7 @@ pub use mem::{Limits, MAX_CONNECTIONS, MAX_PROTOCOLS, RING, STREAMS};
 pub use node::CAPACITIES;
 pub use pinc_broadcast::{ReachStats, Reject, RejectStats};
 pub use pinc_core::NodeStats;
-pub use pinc_crypto::NodeId;
+pub use pinc_crypto::{IdentityAlg, NodeId};
 pub use pinc_node::{PortMapStats, Timed, TimerStats};
 /// The urgency a stream starts with; see [`SendStream::set_urgency`].
 pub use pinc_transport::stream::DEFAULT_URGENCY;

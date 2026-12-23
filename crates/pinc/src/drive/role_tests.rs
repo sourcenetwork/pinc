@@ -31,9 +31,9 @@ impl Platform for Wall {
     }
 }
 
-/// An endpoint with the relay role, on a platform whose wall clock reads `wall`; its carriers never complete.
-fn rolled(wall: u64) -> Endpoint<impl Hosted> {
-    let carriers = crate::relay::CarrierFns::new(
+/// Carriers that never complete.
+fn idle_carriers() -> impl crate::relay::Carriers {
+    crate::relay::CarrierFns::new(
         async || -> crate::Result<((), crate::carrier::CarrierKind)> { core::future::pending().await },
         async |_: &crate::relay::Peer, _: crate::carrier::CarrierKind| -> crate::Result<()> {
             Err(crate::error::Error::config("no peers"))
@@ -41,17 +41,50 @@ fn rolled(wall: u64) -> Endpoint<impl Hosted> {
         async |_s: &(), buf: Vec<u8>| -> (crate::Result<usize>, Vec<u8>) { (Ok(0), buf) },
         async |_s: &(), buf: Vec<u8>, _: usize| -> (crate::Result<usize>, Vec<u8>) { (Ok(0), buf) },
         async |_s: ()| {},
-    );
+    )
+}
+
+/// An endpoint with the relay role, on a platform whose wall clock reads `wall`; its carriers never complete.
+fn rolled(wall: u64) -> Endpoint<impl Hosted> {
     Pinc::builder_on(Wall(wall))
         .local_addr("192.0.2.1:4000".parse().unwrap())
         .hub()
-        .relay_role(crate::relay::Relay::builder(), carriers)
+        .relay_role(crate::relay::Relay::builder(), idle_carriers())
         .build(
             async |_buf: &mut [u8]| -> Result<(usize, SocketAddr), Infallible> { core::future::pending().await },
             async |pkt: &[u8], _to: SocketAddr| -> Result<usize, Infallible> { Ok(pkt.len()) },
             async |_at: u64| {},
         )
         .unwrap()
+}
+
+/// An endpoint whose relay role is chosen at run time by `relays`, on a platform whose wall clock reads `wall`.
+fn maybe_rolled(wall: u64, relays: bool) -> crate::Result<Endpoint<impl Hosted>> {
+    Pinc::builder_on(Wall(wall))
+        .local_addr("192.0.2.1:4000".parse().unwrap())
+        .optional_relay_role(relays.then(|| (crate::relay::Relay::builder(), idle_carriers())))
+        .build(
+            async |_buf: &mut [u8]| -> Result<(usize, SocketAddr), Infallible> { core::future::pending().await },
+            async |pkt: &[u8], _to: SocketAddr| -> Result<usize, Infallible> { Ok(pkt.len()) },
+            async |_at: u64| {},
+        )
+}
+
+/// Only an endpoint that has the role needs the platform's wall clock, when the role is chosen at run time too.
+#[test]
+fn a_role_left_out_at_run_time_needs_no_wall_clock() {
+    let refused = maybe_rolled(0, true).map(drop).unwrap_err();
+    assert_eq!(refused.kind(), crate::ErrorKind::Config);
+    let without = maybe_rolled(0, false).unwrap();
+    assert!(!without.0.shared.role_active());
+    assert!(without.relay_stats().is_none());
+    let with = maybe_rolled(3 * SEC, true).unwrap();
+    assert!(with.0.shared.role_active());
+    assert_eq!(
+        with.0.shared.relay_now(T0),
+        3 * SEC,
+        "the role's clock does not start at the wall clock"
+    );
 }
 
 /// A platform whose clock the test sets.

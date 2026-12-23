@@ -34,6 +34,32 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
         St: crate::relay::Store,
         RA: crate::relay::Access,
     {
+        self.with_role(RelayRole {
+            builder: relay,
+            carriers,
+        })
+    }
+
+    /// As [`relay_role`](Self::relay_role) for `Some((relay, carriers))`; with `None` the endpoint has no relay role and
+    /// nothing is kept for one. Both make an endpoint of one type, so a host that decides at run time whether it relays
+    /// compiles the endpoint once. A host that never relays leaves the role out instead: the driver then has no role
+    /// branch at all.
+    #[must_use]
+    #[allow(clippy::type_complexity, reason = "the builder's type names each of its parts once")]
+    pub fn optional_relay_role<RC, St, RA>(
+        self,
+        relay: Option<(crate::relay::Builder<SoftwareStore, St, RA>, RC)>,
+    ) -> Builder<S, D, A, C, Option<RelayRole<RC, St, RA>>, Pf>
+    where
+        RC: crate::relay::Carriers,
+        St: crate::relay::Store,
+        RA: crate::relay::Access,
+    {
+        self.with_role(relay.map(|(builder, carriers)| RelayRole { builder, carriers }))
+    }
+
+    /// The builder with `role` in the place of its role.
+    fn with_role<R>(self, role: R) -> Builder<S, D, A, C, R, Pf> {
         Builder {
             identity: self.identity,
             alpns: self.alpns,
@@ -50,10 +76,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             connected_topics: self.connected_topics,
             connect_timeout: self.connect_timeout,
             port_mapping: self.port_mapping,
-            role: RelayRole {
-                builder: relay,
-                carriers,
-            },
+            role,
             platform: self.platform,
         }
     }
