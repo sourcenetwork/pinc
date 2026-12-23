@@ -204,11 +204,15 @@ theorem packet_labels_separate (prk : Bytes) :
     expandCall prk (bytes "PINC 2026 v1 packet iv") [] ≠ expandCall prk (bytes "PINC 2026 v1 header key") [] := by
   refine ⟨?_, ?_, ?_⟩ <;> (intro e; simp only [expandCall, Call.mk.injEq] at e; have := e.2.1; revert this; decide)
 
-/-! ## The one label with two roles
+/-! ## The two labels with two roles
 
 `ticket` is the label of the transcript that hashes a ticket's context (the 16-byte ticket id and the 6-byte credit
-record) and of the `expand` that derives the ticket key (a 32-byte secret and the 32-byte hash). Every other label has
-one role. The two calls have materials of 24 and 64 bytes, so they never meet. -/
+record) and of the `expand` that derives the ticket key (a 32-byte secret and the 32-byte hash). The two calls have
+materials of 24 and 64 bytes, so they never meet.
+
+`key roll id` is the label of two transcripts: the one that names a key roll request (its 1216-byte body) and the one
+both sides roll with (a request's body and its answer's, 1120 bytes). The second is longer, so they never meet either.
+Every other label has one role. -/
 
 theorem ticket_roles_separate (tid cred prk ctx : Bytes) (ht : tid.length = 16) (hc : cred.length = 6)
     (hp : prk.length = 32) (hx : ctx.length = 32) :
@@ -221,6 +225,16 @@ theorem ticket_roles_separate (tid cred prk ctx : Bytes) (ht : tid.length = 16) 
   rw [Varint.encodedLen_lt 16 (by omega), Varint.encodedLen_lt 6 (by omega)] at hm
   omega
 
+theorem key_roll_id_roles_separate (named request answer : Bytes) (hn : named.length = 1216)
+    (hr : request.length = 1216) (ha : answer.length = 1120) :
+    transcriptCall (bytes Labels.keyRollId) (Transcript.encode [named]) ≠
+      transcriptCall (bytes Labels.keyRollId) (Transcript.encode [request, answer]) := by
+  intro e
+  have hm := congrArg (fun c => c.material.length) e
+  simp only [transcriptCall, Transcript.encode, Transcript.absorb, List.length_append, List.append_nil,
+    Varint.length_encodeBytes, hn, hr, ha] at hm
+  omega
+
 end Pinc.CryptoKdf
 
 #audit_axioms Pinc.CryptoKdf.expandCall_injective
@@ -231,3 +245,4 @@ end Pinc.CryptoKdf
 #audit_axioms Pinc.CryptoKdf.chain_injective
 #audit_axioms Pinc.CryptoKdf.packet_labels_separate
 #audit_axioms Pinc.CryptoKdf.ticket_roles_separate
+#audit_axioms Pinc.CryptoKdf.key_roll_id_roles_separate

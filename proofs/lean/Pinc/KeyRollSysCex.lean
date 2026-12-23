@@ -11,7 +11,7 @@ every step is checked by evaluation. The same steps, run against the fixed code,
   `Keys::on_request` refused it before the duplicate check of `Roll::on_request`, so the lost answer was never sent
   again. Now the answer is queued again, the same answer, and no key changes.
 * F2 (`stale_answer_ignored`): an old answer arrives while a newer request is out. The old `Roll::on_answer` took it
-  and the two sides computed different Diffie-Hellman values. Now the answer echoes the identifier of its own
+  and the two sides computed different values. Now the answer echoes the identifier of its own
   request, which is not the request that is out, so it is ignored and nothing changes.
 * F3 (`no_orphan_after_collision`): the request that lost a collision is still in flight when the roll finishes. The
   old code answered it as a fresh request and left keys staged that the peer never takes. Now it arrives in a packet

@@ -199,7 +199,7 @@ fn narrow_frame(f: &Frame<'_>) -> bool {
         Frame::MaxStreams { limit } => small(&[*limit]),
         Frame::Close { error } => small(&[*error]),
         Frame::Datagram { data, .. } => small(&[data.len() as u64]),
-        Frame::Rekey(r) => small(&[r.switch_pn]),
+        Frame::Rekey(r) => small(&[r.message().switch_pn]),
         Frame::Extension { ty, body } => small(&[*ty, body.len() as u64]),
         _ => true,
     }

@@ -795,18 +795,20 @@ conn_impl! {
         }
         if out.refs.len() < MAX_FRAME_REFS
             && payload.len().saturating_sub(*pos) >= REKEY_MAX
-            && let Some(rekey) = self.poll_rekey(fill.now)
+            && let Some((m, second)) = self.poll_rekey(fill.now)
         {
-            if put(payload, pos, &Frame::Rekey(rekey)) {
-                let _ = out.refs.push(FrameRef::Control { kind: K_REKEY, id: u64::from(rekey.answer) });
+            let half = self.keys.rekey_half(&self.pool, &m, second);
+            if half.is_some_and(|half| put(payload, pos, &Frame::Rekey(half))) {
+                let _ = out.refs.push(FrameRef::Control { kind: K_REKEY, id: u64::from(m.answer) });
                 out.strong();
                 #[cfg(feature = "trace")]
-                self.trace_tx(rekey);
-            } else if rekey.answer {
+                self.trace_tx(m, second);
+            } else if m.answer {
                 self.keys.requeue_answer();
             } else {
                 self.keys.request_lost();
             }
+            self.keys.settle_bodies(&mut self.pool);
         }
         self.fill_extensions(payload, pos, out);
         self.fill_stream_control(payload, pos, out);
@@ -958,7 +960,7 @@ conn_impl! {
 }
 
 /// The most bytes a REKEY frame takes.
-const REKEY_MAX: usize = 1 + 1 + 32 + pinc_security::keyroll::ECHO_LEN + 9;
+const REKEY_MAX: usize = 1 + pinc_security::keyroll::MAX_REKEY_LEN;
 
 /// Drop the length field of the STREAM frame that starts at `at` in `frames` and runs to the end of them, so its data
 /// runs to the end of the packet. `len_bytes` is the size of the type-and-id-and-offset part before the length

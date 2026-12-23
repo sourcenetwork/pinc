@@ -16,7 +16,7 @@ over byte lists, call for call:
   `Frame::encoded_len`, `stream_overhead`, `datagram_overhead`, `ack_len` and `write_ack`.
 
 A frame value holds what the Rust value holds: byte strings are lists of bytes, an ACK is its three head fields and
-the raw bytes of its further ranges (`Ack::tail`), a REKEY its four fields, a ticket batch its entries. A `usize` is
+the raw bytes of its further ranges (`Ack::tail`), a REKEY its five fields, a ticket batch its entries. A `usize` is
 64 bits wide, so `usize::try_from` of a varint never fails (the targets of the crate; on a narrower target the code
 answers `Truncated { needed: usize::MAX }` or `TooManyRanges`, which is not modelled).
 
@@ -79,7 +79,7 @@ inductive Frame where
   | mtuProbeEcho (mtu : Nat)
   | sleep
   | wake
-  | rekey (answer : Bool) (share echo : List Nat) (switchPn : Nat)
+  | rekey (answer second : Bool) (id : List Nat) (switchPn : Nat) (half : List Nat)
   | ready
   | newTickets (entries : List (List Nat × Nat))
   | ext (ty : Nat) (body : List Nat)
@@ -152,16 +152,21 @@ def decodeStream (t : Nat) (r : List Nat) : Rd Frame :=
   if offset + data.length > maxEnd then .error .streamEnd
   else .ok (.stream id offset (t % 2 = 1) data (t / 2 % 2 = 0), r3)
 
-/-- `Rekey::read` under `decode_rekey`: an unknown kind is `RekeyKind`. -/
+/-- The bytes of a half of a key roll message: 608 of a request, 560 of an answer (`Rekey`). -/
+def rekeyHalf (answer : Bool) : Nat := if answer then 560 else 608
+
+/-- `Rekey::read` under `decode_rekey`: kind 2 and 3 are the halves of a request, 4 and 5 of an answer, which has the
+switch number before its half; an unknown kind is `RekeyKind`. -/
 def rdRekey (r : List Nat) : Rd Frame :=
   andThen (rdBytes 1 r) fun k r1 =>
-  if k.headD 0 > 1 then .error .rekeyKind
+  if k.headD 0 < 2 ∨ k.headD 0 > 5 then .error .rekeyKind
   else
-    andThen (rdBytes 32 r1) fun share r2 =>
-    if k.headD 0 = 1 then
-      andThen (rdBytes 8 r2) fun echo r3 =>
-      andThen (rdVarint r3) fun spn r4 => .ok (.rekey true share echo spn, r4)
-    else .ok (.rekey false share (List.replicate 8 0) 0, r2)
+    andThen (rdBytes 8 r1) fun id r2 =>
+    if k.headD 0 ≥ 4 then
+      andThen (rdVarint r2) fun spn r3 =>
+      andThen (rdBytes (rekeyHalf true) r3) fun half r4 => .ok (.rekey true (decide (k.headD 0 = 5)) id spn half, r4)
+    else
+      andThen (rdBytes (rekeyHalf false) r2) fun half r3 => .ok (.rekey false (decide (k.headD 0 = 3)) id 0 half, r3)
 
 /-- The loop of `TicketBatch::read`: `count` entries of a 16-byte id and a big-endian `u32`. -/
 def rdTickets : Nat → List Nat → Rd (List (List Nat × Nat))
@@ -301,8 +306,8 @@ def Frame.puts : Frame → List Put
   | .mtuProbeEcho m => [.v 0x3a, .s (be16 m)]
   | .sleep => [.v 0x3b]
   | .wake => [.v 0x3c]
-  | .rekey a sh echo spn =>
-    [.v 0x3d, .s [if a then 1 else 0], .s sh] ++ (if a then [.s echo, .v spn] else [])
+  | .rekey a sec id spn half =>
+    [.v 0x3d, .s [(if a then 4 else 2) + (if sec then 1 else 0)], .s id] ++ (if a then [.v spn] else []) ++ [.s half]
   | .ready => [.v 0x3e]
   | .newTickets es => [.v 0x3f, .s [es.length]] ++ es.flatMap (fun e => [.s e.1, .s (be32 e.2)])
   | .ext ty body => [.v ty, .v body.length, .s body]
@@ -328,7 +333,7 @@ def Frame.encodedLen : Frame → Nat
   | .maxStreams l => 1 + Varint.encodedLen l
   | .datagram d imp => datagramOverhead d.length imp + d.length
   | .mtuProbeEcho _ => 1 + 2
-  | .rekey a _ _ spn => 1 + 1 + 32 + (if a then 8 + Varint.encodedLen spn else 0)
+  | .rekey a _ _ spn half => 1 + 1 + 8 + (if a then Varint.encodedLen spn else 0) + half.length
   | .newTickets es => 1 + 1 + es.length * 20
   | .ext ty body => Varint.encodedLen ty + (Varint.encodedLen body.length + body.length)
 
@@ -338,7 +343,7 @@ def Frame.varintFields : Frame → List Nat
   | .maxStreamData id v | .stopSending id v => [id, v, 0]
   | .stream id off _ _ _ => [id, off, 0]
   | .close v | .ext v _ | .maxStreams v => [v, 0, 0]
-  | .rekey _ _ _ spn => [spn, 0, 0]
+  | .rekey _ _ _ spn _ => [spn, 0, 0]
   | _ => [0, 0, 0]
 
 /-- `Frame::validate`. -/

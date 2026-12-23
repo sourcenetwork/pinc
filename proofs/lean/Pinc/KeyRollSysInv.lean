@@ -56,7 +56,7 @@ def _root_.Pinc.KeyRoll.Roll.completed (r : Roll) : Roll := { r with st := .idle
 
 /-- The answer a node `me` with counter `c` and next number `spn` gives to a request with share `sh` of atom `b`. -/
 def answerTo (me : Bool) (c spn : Nat) (sh : T) (b : Atom) : Msg :=
-  ⟨true, .pub (atomOf me c), spn, .id sh, .bound (.id sh) (Dh (atomOf me c) b)⟩
+  ⟨true, .pub (atomOf me c), spn, .id sh, .bound (.id sh) (Exch (atomOf me c) b)⟩
 
 theorem isIdle_st (r : Roll) : r.isIdle = true ↔ r.st = .idle := by
   unfold Roll.isIdle; cases r.st <;> simp
@@ -64,9 +64,9 @@ theorem isIdle_st (r : Roll) : r.isIdle = true ↔ r.st = .idle := by
 theorem onRequest_fresh (r : Roll) (req : Msg) (spn : Nat) (a b : Atom) (hk : req.answer = false)
     (hn : r.isDup req = false) (hc : (!r.isIdle && r.dialer) = false) (hsh : req.share = .pub b) :
     r.onRequest req spn (some a) =
-      (r.answeredWith req.share ⟨true, .pub a, spn, .id req.share, .bound (.id req.share) (Dh a b)⟩,
-       .ok (⟨true, .pub a, spn, .id req.share, .bound (.id req.share) (Dh a b)⟩,
-         some (.bound (.id req.share) (Dh a b)))) := by
+      (r.answeredWith req.share ⟨true, .pub a, spn, .id req.share, .bound (.id req.share) (Exch a b)⟩,
+       .ok (⟨true, .pub a, spn, .id req.share, .bound (.id req.share) (Exch a b)⟩,
+         some (.bound (.id req.share) (Exch a b)))) := by
   by_cases hi : r.isIdle = true
   · have := (isIdle_st r).1 hi
     simp [Roll.onRequest, Roll.answeredWith, hk, hn, hc, hsh, dhOf, hi, this]
@@ -94,7 +94,7 @@ theorem onAnswer_refused (r : Roll) (a : Msg) (e : Fail) (h : (r.onAnswer a).2 =
 
 theorem onAnswer_ok_st (r : Roll) (a : Msg) (c : T × Nat) (h : (r.onAnswer a).2 = .ok c) :
     ∃ seed m b, r.st = .req seed m ∧ a.answer = true ∧ a.share = .pub b ∧ a.to = .id m.share ∧
-      c = (.bound (.id m.share) (Dh seed b), a.spn) := by
+      c = (.bound (.id m.share) (Exch seed b), a.spn) := by
   unfold Roll.onAnswer at h
   by_cases ha : a.answer = true
   · cases hs : r.st with
@@ -148,8 +148,8 @@ theorem gated_nodup (P : Params) (s : Node) (m : Msg) (hm : m.answer = false) (h
 theorem rekeyRx_consume (s : Node) (m : Msg) (me : Bool) (lvl : Nat) (seed : Atom) (rq : Msg) (b : Atom)
     (hm : m.answer = true) (hst : s.roll.st = .req seed rq) (hsh : m.share = .pub b) (he : m.to = .id rq.share) :
     rekeyRx s m me lvl =
-      ⟨s.consumed s.roll.completed (.bound (.id rq.share) (Dh seed b)) m.spn rq.share,
-       some ⟨me, .bound (.id rq.share) (Dh seed b), m.gdh, m.to, rq.share⟩, none⟩ := by
+      ⟨s.consumed s.roll.completed (.bound (.id rq.share) (Exch seed b)) m.spn rq.share,
+       some ⟨me, .bound (.id rq.share) (Exch seed b), m.gdh, m.to, rq.share⟩, none⟩ := by
   have h1 := onAnswer_ok s.roll m seed rq b hm hst hsh he
   have h2 : s.roll.pending = some rq := by simp [Roll.pending, hst]
   simp [rekeyRx, hm, h1, h2, Roll.completed]
@@ -190,7 +190,7 @@ theorem rekeyRx_stage (s : Node) (m : Msg) (me : Bool) (lvl : Nat) (b : Atom) (h
     (hsh : m.share = .pub b) :
     rekeyRx s m me lvl =
       ⟨s.staged (s.roll.answeredWith m.share (answerTo me s.ctr s.npn m.share b)) (answerTo me s.ctr s.npn m.share b)
-          (.bound (.id m.share) (Dh (atomOf me s.ctr) b)) m.share lvl,
+          (.bound (.id m.share) (Exch (atomOf me s.ctr) b)) m.share lvl,
        none, some ⟨me, answerTo me s.ctr s.npn m.share b, s.ders.length⟩⟩ := by
   have := onRequest_fresh s.roll m s.npn (atomOf me s.ctr) b hm hn hc hsh
   simp [rekeyRx, hm, hg, this, answerTo]

@@ -35,13 +35,18 @@
 (* code: FALSE is the wrong rule of a witness (a varint with a redundant   *)
 (* zero byte accepted).                                                    *)
 (*                                                                         *)
+(* A REKEY frame carries REQHALF bytes of a request of the key roll or     *)
+(* ANSHALF of an answer: 608 and 560 in the code and in the trace check,   *)
+(* 8 and 5 in the model check, since those bytes are only copied.          *)
+(*                                                                         *)
 (* Lean counterpart: Pinc/TransportFrame.lean (the same functions over     *)
 (* unbounded naturals), with the theorems of TransportFrameThm.lean,       *)
 (* TransportFrameCodec.lean and TransportFrameAck.lean.                    *)
 (***************************************************************************)
 EXTENDS Integers, Sequences
 
-CONSTANTS MAXLEN, LIMIT, MAXPN, MAXEND, MAXRANGES, MINIMAL
+CONSTANTS MAXLEN, LIMIT, MAXPN, MAXEND, MAXRANGES, MINIMAL,
+          REQHALF, ANSHALF      \* the bytes a REKEY frame carries: half a request, half an answer
 
 Ok(v, r) == [ok |-> TRUE, v |-> v, r |-> r]
 Er(e, n) == [ok |-> FALSE, e |-> e, n |-> n]
@@ -134,19 +139,20 @@ DecodeStream(t, r) ==
 
 Zeros(n) == [i \in 1..n |-> 0]
 
+\* kind 2, 3: the two halves of a request; 4, 5: of an answer, which has the switch number before its half
 RdRekey(r) ==
     LET kb == RdBytes(1, r) IN
     IF ~kb.ok THEN kb
-    ELSE IF kb.v[1] > 1 THEN Er("RekeyKind", 0)
-    ELSE LET sh == RdBytes(32, kb.r) IN
-         IF ~sh.ok THEN sh
-         ELSE IF kb.v[1] = 1
-              THEN LET echo == RdBytes(8, sh.r) IN
-                   IF ~echo.ok THEN echo
-                   ELSE LET spn == RdVarint(echo.r) IN
-                        IF ~spn.ok THEN spn
-                        ELSE Ok([k |-> "Rekey", ans |-> TRUE, sh |-> sh.v, echo |-> echo.v, spn |-> spn.v], spn.r)
-              ELSE Ok([k |-> "Rekey", ans |-> FALSE, sh |-> sh.v, echo |-> Zeros(8), spn |-> 0], sh.r)
+    ELSE IF kb.v[1] < 2 \/ kb.v[1] > 5 THEN Er("RekeyKind", 0)
+    ELSE LET ans == kb.v[1] >= 4
+             id == RdBytes(8, kb.r) IN
+         IF ~id.ok THEN id
+         ELSE LET spn == IF ans THEN RdVarint(id.r) ELSE Ok(0, id.r) IN
+              IF ~spn.ok THEN spn
+              ELSE LET half == RdBytes(IF ans THEN ANSHALF ELSE REQHALF, spn.r) IN
+                   IF ~half.ok THEN half
+                   ELSE Ok([k |-> "Rekey", ans |-> ans, snd |-> (kb.v[1] % 2 = 1), id |-> id.v, spn |-> spn.v,
+                            half |-> half.v], half.r)
 
 \* a ticket lifetime: the big-endian u32 as its two 16-bit halves
 Halves(d) == <<d[1] * 256 + d[2], d[3] * 256 + d[4]>>
@@ -270,7 +276,8 @@ Puts(f) ==
       [] f.k = "Sleep" -> <<PV(59)>>
       [] f.k = "Wake" -> <<PV(60)>>
       [] f.k = "Rekey" ->
-           <<PV(61), PS(<<IF f.ans THEN 1 ELSE 0>>), PS(f.sh)>> \o (IF f.ans THEN <<PS(f.echo), PV(f.spn)>> ELSE <<>>)
+           <<PV(61), PS(<<(IF f.ans THEN 4 ELSE 2) + (IF f.snd THEN 1 ELSE 0)>>), PS(f.id)>>
+             \o (IF f.ans THEN <<PV(f.spn)>> ELSE <<>>) \o <<PS(f.half)>>
       [] f.k = "Ready" -> <<PV(62)>>
       [] f.k = "NewTickets" -> <<PV(63), PS(<<Len(f.es)>>)>> \o TicketPuts(f.es)
       [] f.k = "Extension" -> <<PV(f.ty), PV(Len(f.body)), PS(f.body)>>
@@ -292,7 +299,7 @@ EncodedLen(f) ==
       [] f.k = "MaxStreams" -> 1 + VLen(f.limit)
       [] f.k = "Datagram" -> DatagramOverhead(Len(f.data), f.imp) + Len(f.data)
       [] f.k = "MtuProbeEcho" -> 1 + 2
-      [] f.k = "Rekey" -> 1 + 1 + 32 + (IF f.ans THEN 8 + VLen(f.spn) ELSE 0)
+      [] f.k = "Rekey" -> 1 + 1 + 8 + (IF f.ans THEN VLen(f.spn) ELSE 0) + Len(f.half)
       [] f.k = "NewTickets" -> 1 + 1 + Len(f.es) * 20
       [] f.k = "Extension" -> VLen(f.ty) + (VLen(Len(f.body)) + Len(f.body))
 

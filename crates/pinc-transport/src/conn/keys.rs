@@ -2,8 +2,8 @@
 //!
 //! # The key roll
 //!
-//! A roll replaces both directions' keys with ones that depend on a fresh Diffie-Hellman value, so a stolen secret
-//! does not unlock the keys after it (see `pinc_security::keyroll`). It runs when a key reached its AEAD limit
+//! A roll replaces both directions' keys with ones that depend on a fresh ML-KEM and X25519 exchange, so a stolen
+//! secret does not unlock the keys after it (see `pinc_security::keyroll`). It runs when a key reached its AEAD limit
 //! (2^22 AES-128-GCM packets sealed, or the ChaCha20-Poly1305 failed-open count), when the sending key sealed
 //! `Config::key_update_after` packets, or when the keys are 10 minutes old.
 //!
@@ -21,25 +21,31 @@
 //!
 //! # The REKEY frame
 //!
-//! The REKEY frame carries one message: `kind(1)` (0 request, 1 answer), `share(32)`, and for an answer `echo(8)`
-//! and `switch_pn(varint)`. A request is sent again every probe timeout until it is answered; a lost answer is sent
-//! again at once. A request that arrives in a packet opened under the previous generation's key is a late copy of
-//! a settled roll and is ignored.
+//! A REKEY frame carries half of a request or of an answer (`pinc_security::keyroll` has the layout), and a packet
+//! carries at most one: the two halves go out in consecutive packets. The receiver acts when it holds both. A request
+//! is sent again, both halves, every probe timeout until it is answered; an answer that lost a half is sent again at
+//! once. One half of a repeated request is enough to have the answer sent again. A request that arrives in a packet
+//! opened under the previous generation's key is a late copy of a settled roll and is ignored. The bodies wait in one
+//! chunk of the connection's pool ([`bodies`]), held while a roll is under way or half a message is there; with no chunk
+//! to spare the roll starts, or the request is answered, at a later try.
 //!
 //! Invariants: a receive key of the next generation is installed only after a packet authenticated under it, so a
 //! forged phase bit costs one failed open and changes nothing; a generation only moves forward; the sending key of
 //! the old generation never seals again after the switch.
 
 use pinc_crypto::{CryptoError, Provider};
-use pinc_security::keyroll::{self, Rekey, Roll};
+use pinc_security::keyroll::{self, Rekey, Roll, RollMessage};
 use pinc_security::{EarlyKeys, Env, Failure, HeaderKey, PacketKey, RecordError, Traffic};
 
+mod bodies;
 #[cfg(feature = "trace")]
 pub(super) mod trace;
 
+use self::bodies::Bodies;
 use super::event::code;
 use super::{Connection, Phase};
 use crate::stream::StreamSource;
+use crate::stream::pool::BufferPool;
 
 /// A packet key and the header key that goes with it.
 pub(crate) struct Dir<P: Provider> {
@@ -147,10 +153,14 @@ pub(crate) struct Keys<P: Provider> {
     roll: Roll,
     /// The sending key of the next generation, kept back until the peer shows it holds the new keys.
     staged_send: Option<PacketKey<P>>,
-    /// A REKEY waiting for a packet.
-    out: Option<Rekey>,
+    /// The public bodies of the roll under way.
+    bodies: Bodies,
+    /// A message waiting for a packet.
+    out: Option<RollMessage>,
+    /// The message whose first half went out and whose second half is to follow.
+    tail: Option<RollMessage>,
     /// The last answer sent, kept so a lost one can be sent again.
-    last_answer: Option<Rekey>,
+    last_answer: Option<RollMessage>,
     /// When the pending request last went out.
     request_at: Option<u64>,
     /// The log of the key layer (trace validation only).
@@ -167,7 +177,9 @@ impl<P: Provider> Keys<P> {
             recv: None,
             roll: Roll::new(client),
             staged_send: None,
+            bodies: Bodies::new(),
             out: None,
+            tail: None,
             last_answer: None,
             request_at: None,
             #[cfg(feature = "trace")]
@@ -230,34 +242,68 @@ impl<P: Provider> Keys<P> {
         Ok(())
     }
 
-    /// Start a roll: queue the request.
-    fn begin<F: FnOnce(&mut Roll) -> Result<Rekey, Failure>>(&mut self, start: F) -> Result<(), Failure> {
-        self.out = Some(start(&mut self.roll)?);
-        self.request_at = None;
-        Ok(())
+    /// Start a roll: queue the request. Returns whether one started: a failing generator or a pool with no chunk to
+    /// spare leaves the roll for the next attempt.
+    fn begin(&mut self, env: &mut Env<'_, P>, pool: &mut BufferPool<'_>) -> bool {
+        let started = self
+            .bodies
+            .open(pool)
+            .and_then(|(body, _)| self.roll.start(env, body).ok());
+        if let Some(request) = started {
+            self.bodies.set_sent(request);
+            self.out = Some(request);
+            self.request_at = None;
+        }
+        started.is_some()
     }
 
-    /// The REKEY to send now, if any: a message waiting, or the request again once a probe timeout `pto` passed
-    /// without an answer.
-    pub(crate) fn poll_rekey(&mut self, now: u64, pto: u64) -> Option<Rekey> {
-        if let Some(r) = self.out.take() {
-            if r.answer {
-                self.last_answer = Some(r);
-            } else {
-                self.request_at = Some(now);
-            }
-            return Some(r);
-        }
-        let r = self.roll.pending()?;
-        if self.request_at.is_none_or(|t| now >= t.saturating_add(pto)) {
+    /// The half of a message to send now, if any: the first half of the message waiting, the second half of the one
+    /// begun, or the request again once a probe timeout `pto` passed without an answer.
+    pub(crate) fn poll_rekey(&mut self, now: u64, pto: u64) -> Option<(RollMessage, bool)> {
+        let resend = |k: &Self| {
+            k.roll
+                .pending()
+                .filter(|_| k.request_at.is_none_or(|t| now >= t.saturating_add(pto)))
+        };
+        let (m, second) = if let Some(m) = self.out.take() {
+            (m, false)
+        } else if let Some(m) = self.tail.take().filter(|m| self.bodies.sends(m)) {
+            (m, true)
+        } else {
+            (resend(self)?, false)
+        };
+        if m.answer {
+            self.last_answer = Some(m);
+        } else {
             self.request_at = Some(now);
-            return Some(r);
         }
-        None
+        self.tail = (!second).then_some(m);
+        Some((m, second))
     }
 
-    /// A lost answer goes out again.
+    /// The bytes of a half that [`Self::poll_rekey`] gave.
+    pub(crate) fn rekey_half<'p>(&self, pool: &'p BufferPool<'_>, m: &RollMessage, second: bool) -> Option<Rekey<'p>> {
+        self.bodies.half(pool, m, second)
+    }
+
+    /// Give the chunk of the bodies back once no message can need it: none waits to be sent (again) or is half there.
+    pub(crate) fn settle_bodies(&mut self, pool: &mut BufferPool<'_>) {
+        let sending =
+            self.out.is_some() || self.tail.is_some() || self.staged_send.is_some() || self.roll.pending().is_some();
+        self.bodies.settle(pool, sending);
+    }
+
+    /// Give the chunk of the bodies back (the connection is going away).
+    pub(crate) fn release_bodies(&mut self, pool: &mut BufferPool<'_>) {
+        self.bodies.clear(pool);
+    }
+
+    /// A lost answer goes out again, both halves. Nothing happens once the peer showed it holds the new keys: it has
+    /// the answer.
     pub(crate) fn requeue_answer(&mut self) {
+        if !self.last_answer.is_some_and(|m| self.bodies.sends(&m)) {
+            return;
+        }
         if self.out.is_none() {
             self.out = self.last_answer;
         }
@@ -267,9 +313,10 @@ impl<P: Provider> Keys<P> {
         }
     }
 
-    /// A lost request goes out again at the next opportunity.
+    /// A lost request goes out again, both halves, at the next opportunity.
     pub(crate) fn request_lost(&mut self) {
         self.request_at = None;
+        self.tail = self.tail.filter(|m| m.answer);
         #[cfg(feature = "trace")]
         if self.rec.on {
             self.rec.log.push((trace::KeyEvent::RequestLost, None));
@@ -282,20 +329,44 @@ impl<P: Provider> Keys<P> {
         self.request_at.map(|t| t.saturating_add(pto))
     }
 
-    /// The peer asked for a roll: stage the new keys and queue the answer. `next_pn` is the next packet number this
-    /// side will seal, a floor for every packet it seals under the new keys.
-    fn on_request(&mut self, p: &P, env: &mut Env<'_, P>, request: &Rekey, next_pn: u64) -> Result<(), Failure> {
+    /// Whether a half that arrived is of use: of the answer to the request that is out, or of a request this side would
+    /// answer now. A repeat of the request answered last is of use whole or not, while the answer is held.
+    fn wants(&self, m: &RollMessage) -> bool {
+        if m.answer {
+            return self.roll.pending().is_some_and(|r| r.id == m.id);
+        }
+        if let Some(answer) = self.roll.repeat(&m.id) {
+            return self.bodies.sends(&answer);
+        }
+        !(self.recv.as_ref().is_none_or(|r| r.next.is_some()) || self.roll.ignores_requests())
+    }
+
+    /// The peer asked for a roll and its request is whole: stage the new keys and queue the answer; a repeat of the
+    /// request answered last only queues its answer again. `next_pn` is the next packet number this side will seal, a
+    /// floor for every packet it seals under the new keys.
+    fn on_request(
+        &mut self,
+        env: &mut Env<'_, P>,
+        pool: &mut BufferPool<'_>,
+        request: &RollMessage,
+        next_pn: u64,
+    ) -> Result<(), Failure> {
+        if let Some(answer) = self.roll.repeat(&request.id) {
+            self.out = Some(answer);
+            return Ok(());
+        }
         let (Some(s), Some(r)) = (self.send.as_ref(), self.recv.as_mut()) else {
             return Err(Failure::UnexpectedMessage);
         };
-        if r.next.is_some() && !self.roll.is_duplicate(request) {
-            return Err(Failure::UnexpectedMessage);
-        }
-        let answered = self.roll.on_request(env, request, next_pn)?;
-        if let Some(dh) = answered.dh {
-            self.staged_send = Some(s.pk.rolled(p, &dh).map_err(|_| Failure::KeyOperation)?);
+        let (sent, came) = self.bodies.open(pool).ok_or(Failure::OutOfMemory)?;
+        let body = sent.first_chunk_mut().ok_or(Failure::OutOfMemory)?;
+        let answered = self.roll.on_request(env, request, came, next_pn, body)?;
+        if let Some(fresh) = answered.fresh {
+            let p = env.provider;
+            self.bodies.set_sent(answered.answer);
+            self.staged_send = Some(s.pk.rolled(p, &fresh).map_err(|_| Failure::KeyOperation)?);
             r.next = Some(Staged {
-                pk: r.cur.rolled(p, &dh).map_err(|_| Failure::KeyOperation)?,
+                pk: r.cur.rolled(p, &fresh).map_err(|_| Failure::KeyOperation)?,
                 floor: 0,
             });
         }
@@ -303,20 +374,30 @@ impl<P: Provider> Keys<P> {
         Ok(())
     }
 
-    /// The peer answered: switch the sending key at once and stage the new receive key.
-    fn on_answer(&mut self, p: &P, env: &Env<'_, P>, answer: &Rekey, now: u64) -> Result<(), Failure> {
+    /// The peer answered and its answer is whole: switch the sending key at once and stage the new receive key.
+    fn on_answer(
+        &mut self,
+        env: &Env<'_, P>,
+        pool: &mut BufferPool<'_>,
+        answer: &RollMessage,
+        now: u64,
+    ) -> Result<(), Failure> {
         let (Some(s), Some(r)) = (self.send.as_mut(), self.recv.as_mut()) else {
             return Err(Failure::UnexpectedMessage);
         };
-        let done = self.roll.on_answer(env, answer)?;
+        let (sent, came) = self.bodies.open(pool).ok_or(Failure::OutOfMemory)?;
+        let body = came.first_chunk().ok_or(Failure::OutOfMemory)?;
+        let done = self.roll.on_answer(env, answer, sent, body)?;
+        let p = env.provider;
         r.next = Some(Staged {
-            pk: r.cur.rolled(p, &done.dh).map_err(|_| Failure::KeyOperation)?,
+            pk: r.cur.rolled(p, &done.fresh).map_err(|_| Failure::KeyOperation)?,
             floor: done.peer_switch_pn,
         });
-        s.pk = s.pk.rolled(p, &done.dh).map_err(|_| Failure::KeyOperation)?;
+        s.pk = s.pk.rolled(p, &done.fresh).map_err(|_| Failure::KeyOperation)?;
         s.phase = !s.phase;
         s.since = now;
         self.request_at = None;
+        self.tail = None;
         Ok(())
     }
 }
@@ -327,8 +408,7 @@ conn_impl! {
         if self.phase != Phase::Connected || !self.keys.roll_due(env.now, self.cfg.key_update_after) {
             return;
         }
-        // A failing generator leaves the roll for the next attempt.
-        let began = self.keys.begin(|roll| roll.start(env)).is_ok();
+        let began = self.keys.begin(env, &mut self.pool);
         #[cfg(feature = "trace")]
         if began {
             self.trace_note(trace::KeyEvent::Begun { now: env.now });
@@ -337,9 +417,8 @@ conn_impl! {
         let _ = began;
     }
 
-    /// The REKEY message to send now, if any: a message waiting, or the request again once a probe timeout passed
-    /// without an answer.
-    pub(super) fn poll_rekey(&mut self, now: u64) -> Option<Rekey> {
+    /// The half of a REKEY message to send now, if any (see [`Keys::poll_rekey`]).
+    pub(super) fn poll_rekey(&mut self, now: u64) -> Option<(RollMessage, bool)> {
         let pto = self.rec.pto_duration();
         self.keys.poll_rekey(now, pto)
     }
@@ -349,28 +428,61 @@ conn_impl! {
         self.keys.rekey_deadline(self.rec.pto_duration())
     }
 
-    /// A received REKEY message. A request stages the new keys and queues the answer; an answer switches the
-    /// sending key. A message that does not fit the state of the roll is dropped, and so is a request that arrived
-    /// under the previous generation's key (`old_key`).
-    pub(super) fn on_rekey(&mut self, env: &mut Env<'_, P>, rekey: &Rekey, old_key: bool) {
-        let p = env.provider;
+    /// A received REKEY message. Once a request is whole it stages the new keys and queues the answer; once an answer
+    /// is, it switches the sending key. A message that does not fit the state of the roll is dropped, and so is a
+    /// request that arrived under the previous generation's key (`old_key`).
+    pub(super) fn on_rekey(&mut self, env: &mut Env<'_, P>, rekey: &Rekey<'_>, old_key: bool) {
+        let m = rekey.message();
+        // A late copy of a request of the previous generation belongs to a roll that is settled.
+        let wanted = (m.answer || !old_key) && self.keys.wants(&m);
+        // One half of a repeated request is enough: its answer is there already.
+        let whole = wanted
+            && ((!m.answer && self.keys.roll.repeat(&m.id).is_some()) || self.keys.bodies.take(&mut self.pool, rekey));
         #[cfg(feature = "trace")]
         {
-            self.keys.rec.rx = Some(*rekey);
+            self.keys.rec.rx = Some(trace::Note { message: m, second: rekey.is_second(), whole });
         }
-        let result = if rekey.answer {
-            self.keys.on_answer(p, env, rekey, env.now)
-        } else if old_key {
-            // A late copy of a request of the previous generation: that roll is settled.
+        if !whole {
             return;
+        }
+        let result = if m.answer {
+            self.keys.on_answer(env, &mut self.pool, &m, env.now)
         } else {
             let next_pn = self.next_pn;
-            self.keys.on_request(p, env, rekey, next_pn)
+            self.keys.on_request(env, &mut self.pool, &m, next_pn)
         };
+        self.keys.settle_bodies(&mut self.pool);
         if let Err(f) = result
             && f.is_fatal()
         {
             self.violation(env.now, code::INTERNAL);
         }
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use pinc_crypto::{Drbg, Software};
+
+    use super::*;
+
+    /// A request that is lost before its second half went out is sent again from its first half, at once.
+    #[test]
+    fn a_lost_request_starts_over_with_its_first_half() {
+        let (mut keys, mut pool) = (Keys::<Software>::new(true), BufferPool::new_boxed(2));
+        let mut drbg = Drbg::new(&[1u8; 32]);
+        let mut env = Env {
+            provider: &Software,
+            now: 0,
+            drbg: &mut drbg,
+        };
+        assert!(keys.begin(&mut env, &mut pool));
+        let mut half = || keys.poll_rekey(5, 100).map(|(_, second)| second);
+        assert_eq!([half(), half(), half()], [Some(false), Some(true), None]);
+        keys.request_lost();
+        assert_eq!(keys.poll_rekey(6, 100).map(|(_, second)| second), Some(false));
+        keys.request_lost();
+        let mut half = || keys.poll_rekey(6, 100).map(|(_, second)| second);
+        assert_eq!([half(), half(), half()], [Some(false), Some(true), None]);
     }
 }

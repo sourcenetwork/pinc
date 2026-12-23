@@ -7,7 +7,7 @@ open Pinc.KeyRoll
 
 Everything here is about one node and its own ghost list `ders`; nothing needs the other node. -/
 
-/-- The Diffie-Hellman values derived so far. -/
+/-- The values derived so far. -/
 def dhs (s : Node) : List T := s.ders.map Der.dh
 
 /-- The share of an atom of node `n`. -/
@@ -20,11 +20,11 @@ def Node.lastRid (s : Node) : Option T :=
   | none => none
 
 /-- A message sent by node `n` that has drawn `c` atoms: shares are public values of its own atoms, an answer carries
-the identifier of the request share it answers and the Diffie-Hellman value of the two atoms with it bound in. -/
+the identifier of the request share it answers and the value of the two atoms with it bound in. -/
 structure MsgOK (n : Bool) (c : Nat) (m : Msg) : Prop where
   req : m.answer = false → m = Msg.req m.share ∧ ∃ k, m.share = .pub (atomOf n k) ∧ k < c
   ans : m.answer = true → ∃ k k', m.share = .pub (atomOf n k) ∧ k < c ∧ m.to = .id (.pub (atomOf (!n) k')) ∧
-    m.gdh = .bound (.id (.pub (atomOf (!n) k'))) (Dh (atomOf n k) (atomOf (!n) k'))
+    m.gdh = .bound (.id (.pub (atomOf (!n) k'))) (Exch (atomOf n k) (atomOf (!n) k'))
 
 theorem MsgOK.mono {n : Bool} {c c' : Nat} {m : Msg} (h : MsgOK n c m) (hc : c ≤ c') : MsgOK n c' m :=
   ⟨fun a => let ⟨x, k, y, z⟩ := h.req a; ⟨x, k, y, by omega⟩,
@@ -512,7 +512,7 @@ theorem take_len_self {α : Type} (l : List α) (g : Nat) (h : g = l.length) : l
 
 theorem NodeInv.consumed {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) (seed : Atom) (rq : Msg) (b : Atom)
     (pspn : Nat) (hst : s.roll.st = .req seed rq) (hnoreq : ∀ m', s.out = some m' → m'.answer = true) :
-    NodeInv P n (s.consumed s.roll.completed (.bound (.id rq.share) (Dh seed b)) pspn rq.share) := by
+    NodeInv P n (s.consumed s.roll.completed (.bound (.id rq.share) (Exch seed b)) pspn rq.share) := by
   have hr := h.req (by simp [Roll.isIdle, hst])
   have hc1 := NodeInv.cnSk h
   have hc2 := NodeInv.cnCur h
@@ -522,9 +522,9 @@ theorem NodeInv.consumed {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) 
   have e1 : (dhs s).take s.sk.g = dhs s := take_len_self _ _ (by omega)
   have e2 : (dhs s).take s.cur.g = dhs s := take_len_self _ _ (by omega)
   have hsp := parity_succ _ _ (NodeInv.phS h)
-  have tk1 : List.take (s.sk.g + 1) (dhs s ++ [.bound (.id rq.share) (Dh seed b)]) = dhs s ++ [.bound (.id rq.share) (Dh seed b)] :=
+  have tk1 : List.take (s.sk.g + 1) (dhs s ++ [.bound (.id rq.share) (Exch seed b)]) = dhs s ++ [.bound (.id rq.share) (Exch seed b)] :=
     List.take_of_length_le (by simp; omega)
-  have tk2 : List.take (s.cur.g + 1) (dhs s ++ [.bound (.id rq.share) (Dh seed b)]) = dhs s ++ [.bound (.id rq.share) (Dh seed b)] :=
+  have tk2 : List.take (s.cur.g + 1) (dhs s ++ [.bound (.id rq.share) (Exch seed b)]) = dhs s ++ [.bound (.id rq.share) (Exch seed b)] :=
     List.take_of_length_le (by simp; omega)
   node_inv
   case dialer => simpa [Roll.completed] using NodeInv.dialer h
@@ -581,7 +581,7 @@ theorem NodeInv.staged {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) (m
     {c : Nat} (hmok : MsgOK (!n) c m) (hm : m.answer = false) (hsh : m.share = .pub b)
     (hnx : s.nxt = none) (hnd : s.roll.isDup m = false) (hlvl : lvl = s.ders.length ∨ lvl + 1 = s.ders.length) :
     NodeInv P n (s.staged (s.roll.answeredWith m.share (answerTo n s.ctr s.npn m.share b))
-      (answerTo n s.ctr s.npn m.share b) (.bound (.id m.share) (Dh (atomOf n s.ctr) b)) m.share lvl) := by
+      (answerTo n s.ctr s.npn m.share b) (.bound (.id m.share) (Exch (atomOf n s.ctr) b)) m.share lvl) := by
   have hstg : s.stg = none := by
     cases hs : s.stg with
     | none => rfl
@@ -594,11 +594,11 @@ theorem NodeInv.staged {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) (m
   have hdl : (dhs s).length = s.chg := dhs_length s
   have e1 : (dhs s).take s.sk.g = dhs s := take_len_self _ _ (by omega)
   have e2 : (dhs s).take s.cur.g = dhs s := take_len_self _ _ (by omega)
-  have tk1 : List.take (s.sk.g + 1) (dhs s ++ [.bound (.id m.share) (Dh (atomOf n s.ctr) b)]) =
-      dhs s ++ [.bound (.id m.share) (Dh (atomOf n s.ctr) b)] :=
+  have tk1 : List.take (s.sk.g + 1) (dhs s ++ [.bound (.id m.share) (Exch (atomOf n s.ctr) b)]) =
+      dhs s ++ [.bound (.id m.share) (Exch (atomOf n s.ctr) b)] :=
     List.take_of_length_le (by simp; omega)
-  have tk2 : List.take (s.cur.g + 1) (dhs s ++ [.bound (.id m.share) (Dh (atomOf n s.ctr) b)]) =
-      dhs s ++ [.bound (.id m.share) (Dh (atomOf n s.ctr) b)] :=
+  have tk2 : List.take (s.cur.g + 1) (dhs s ++ [.bound (.id m.share) (Exch (atomOf n s.ctr) b)]) =
+      dhs s ++ [.bound (.id m.share) (Exch (atomOf n s.ctr) b)] :=
     List.take_of_length_le (by simp; omega)
   have hansok : MsgOK n (s.ctr + 1) (answerTo n s.ctr s.npn m.share b) :=
     ⟨fun a => by simp [answerTo] at a,
@@ -649,7 +649,7 @@ theorem NodeInv.staged {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) (m
     obtain ⟨_, k'', hk'', _⟩ := hmok.req hm
     exact DerOK.snoc (NodeInv.derOK h) _ (Or.inl ⟨rfl, k'', hk''⟩)
   case lastInv => simp [Roll.answeredWith]
-  case stgLast => intro _; exact ⟨⟨true, m.share, .bound (.id m.share) (Dh (atomOf n s.ctr) b), lvl⟩, by simp, rfl⟩
+  case stgLast => intro _; exact ⟨⟨true, m.share, .bound (.id m.share) (Exch (atomOf n s.ctr) b), lvl⟩, by simp, rfl⟩
   case noDup =>
     refine NoDupStg.snoc (NodeInv.noDup h) _ ?_
     intro x hx hxs hds

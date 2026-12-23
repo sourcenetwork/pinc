@@ -46,9 +46,9 @@ pub const PACKET_KEY: &str = "PINC 2026 v1 packet key";
 pub const PACKET_IV: &str = "PINC 2026 v1 packet iv";
 /// Derives a header-protection key from a traffic secret.
 pub const HEADER_KEY: &str = "PINC 2026 v1 header key";
-/// Derives the next secret of a traffic direction from the old secret and a fresh Diffie-Hellman value (a key roll).
+/// Derives the next secret of a traffic direction from the old secret and the value of a fresh exchange (a key roll).
 pub const KEY_ROLL: &str = "PINC 2026 v1 key roll";
-/// Domain of the hash whose first bytes identify a key roll request in the answer to it.
+/// Domain of the hash of a key roll request, whose first bytes identify it, and of a request with its answer.
 pub const KEY_ROLL_ID: &str = "PINC 2026 v1 key roll id";
 /// Derives the secret both sides use to compute each other's connection ids.
 pub const CID_SECRET: &str = "PINC 2026 v1 connection id secret";

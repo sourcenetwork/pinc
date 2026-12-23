@@ -32,7 +32,8 @@
     unreachable_pub
 )]
 
-use pinc_security::{Rekey, TicketBatch, TicketEntry};
+use pinc_security::keyroll::REQUEST_LEN;
+use pinc_security::{RollMessage, TicketBatch, TicketEntry};
 use pinc_tests::SplitMix64;
 use pinc_transport::frame::{
     Frame, FrameError, FrameIter, MAX_ACK_RANGES, MAX_STREAM_END, ack_len, datagram_overhead, stream_overhead,
@@ -147,11 +148,12 @@ fn frame_json(f: &Frame<'_>, raw: &[u8]) -> String {
         }
         Frame::MtuProbeEcho { mtu } => format!(r#"{{"k":"MtuProbeEcho","mtu":{mtu}}}"#),
         Frame::Rekey(r) => format!(
-            r#"{{"k":"Rekey","ans":{},"sh":{},"echo":{},"spn":{}}}"#,
-            r.answer,
-            arr(&r.share),
-            arr(&r.echo),
-            r.switch_pn
+            r#"{{"k":"Rekey","ans":{},"snd":{},"id":{},"spn":{},"half":{}}}"#,
+            r.message().answer,
+            r.is_second(),
+            arr(&r.message().id),
+            r.message().switch_pn,
+            arr(r.half())
         ),
         Frame::NewTickets(b) => {
             let es: Vec<String> = b
@@ -182,7 +184,7 @@ fn small(f: &Frame<'_>) -> bool {
         Frame::MaxStreamData { id, max } => [*id, *max, 0],
         Frame::MaxStreams { limit } => [*limit, 0, 0],
         Frame::Close { error } => [*error, 0, 0],
-        Frame::Rekey(r) => [r.switch_pn, 0, 0],
+        Frame::Rekey(r) => [r.message().switch_pn, 0, 0],
         Frame::Extension { ty, .. } => [*ty, 0, 0],
         _ => [0; 3],
     };
@@ -405,6 +407,17 @@ fn num(rng: &mut SplitMix64, wide: bool) -> u64 {
     }
 }
 
+/// The public body the REKEY frames carry halves of: its bytes are only copied, so one body serves them all.
+static BODY: [u8; REQUEST_LEN] = {
+    let mut body = [0; REQUEST_LEN];
+    let mut i = 0;
+    while i < REQUEST_LEN {
+        body[i] = (i % 127) as u8;
+        i += 1;
+    }
+    body
+};
+
 /// Random bytes; the narrow ones never have two bytes in a row with the high bit.
 fn bytes(rng: &mut SplitMix64, n: usize, wide: bool) -> Vec<u8> {
     let mut v = vec![0u8; n];
@@ -485,14 +498,14 @@ fn gen_frame<'a>(rng: &mut SplitMix64, wide: bool, kind: u64, data: &'a [u8]) ->
         },
         15 => {
             let answer = rng.next_u64().is_multiple_of(2);
-            // a request normally carries zeros; one in four carries an echo and a number that are not written
+            // a request normally carries zero; one in four carries a number that is not written
             let plain = !answer && !rng.next_u64().is_multiple_of(4);
-            Frame::Rekey(Rekey {
+            let message = RollMessage {
                 answer,
-                share: bytes(rng, 32, wide).try_into().unwrap(),
-                echo: if plain { [0; 8] } else { arr8(rng) },
+                id: arr8(rng),
                 switch_pn: if plain { 0 } else { num(rng, wide) },
-            })
+            };
+            Frame::Rekey(message.half(rng.next_u64().is_multiple_of(2), &BODY).unwrap())
         }
         16 => {
             let mut batch = TicketBatch::new();
@@ -539,15 +552,16 @@ fn greedy(f: &Frame<'_>) -> bool {
     )
 }
 
-/// The frame as it is read back: a REKEY request carries zeros.
+/// The frame as it is read back: a REKEY request carries no switch number.
 fn normal<'a>(f: &Frame<'a>) -> Frame<'a> {
     match f {
-        Frame::Rekey(r) if !r.answer => Frame::Rekey(Rekey {
-            answer: false,
-            share: r.share,
-            echo: [0; 8],
-            switch_pn: 0,
-        }),
+        Frame::Rekey(r) if !r.message().answer => {
+            let message = RollMessage {
+                switch_pn: 0,
+                ..r.message()
+            };
+            Frame::Rekey(message.half(r.is_second(), &BODY).unwrap())
+        }
         other => other.clone(),
     }
 }
@@ -800,8 +814,9 @@ fn frame_codecs_match_the_models() {
     }
     // REKEY kinds, ticket counts, STREAM headers
     for _ in 0..200 {
-        let n = 30 + (rng.next_u64() % 16) as usize;
-        let mut b = vec![0x3d, (rng.next_u64() % 4) as u8];
+        let whole = [40usize, 560 + 8, 608 + 8][(rng.next_u64() % 3) as usize];
+        let n = whole + (rng.next_u64() % 12) as usize;
+        let mut b = vec![0x3d, (rng.next_u64() % 8) as u8];
         b.extend(bytes(&mut rng, n, false));
         let _ = dec_event(&mut out, &b);
         let count = (rng.next_u64() % 7) as usize;

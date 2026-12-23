@@ -20,7 +20,7 @@
 //! | `0x30`, `0x31` | DATAGRAM | without length (data to the end of the packet), with length (varint, then data) |
 //! | `0x3a` | `MTU_PROBE_ECHO` | mtu (2 bytes, big-endian) |
 //! | `0x3b`, `0x3c` | SLEEP, WAKE | none |
-//! | `0x3d` | REKEY | kind (1 byte: 0 request, 1 answer), share (32 bytes), and for an answer the switch packet number (varint) |
+//! | `0x3d` | REKEY | half of a key roll message: kind (1 byte: 2 and 3 the halves of a request, 4 and 5 those of an answer), the request's id (8 bytes), for an answer the switch packet number (varint), then the half (608 bytes of a request, 560 of an answer) |
 //! | `0x3e` | READY | none |
 //! | `0x3f` | `NEW_TICKETS` | a ticket batch: count (1 byte, 0 to 4), then per ticket the id (16 bytes) and the lifetime in seconds (4 bytes) |
 //! | `0x40` and up | extension | length (varint), body bytes |
@@ -135,7 +135,7 @@ pub enum FrameError {
     TooManyRanges,
     /// A STREAM frame ends beyond 2^62 - 1.
     StreamEnd,
-    /// A REKEY frame whose kind byte is neither 0 nor 1.
+    /// A REKEY frame whose kind byte is not 2 to 5.
     RekeyKind,
 }
 
@@ -153,7 +153,7 @@ impl fmt::Display for FrameError {
             Self::Ack => f.write_str("ack ranges are malformed"),
             Self::TooManyRanges => f.write_str("ack has too many ranges"),
             Self::StreamEnd => f.write_str("stream data ends beyond 2^62 - 1"),
-            Self::RekeyKind => f.write_str("rekey kind is not 0 or 1"),
+            Self::RekeyKind => f.write_str("rekey kind is not 2 to 5"),
         }
     }
 }
@@ -238,8 +238,8 @@ pub enum Frame<'a> {
     Sleep,
     /// WAKE.
     Wake,
-    /// REKEY: one message of a key roll.
-    Rekey(Rekey),
+    /// REKEY: half of a message of a key roll.
+    Rekey(Rekey<'a>),
     /// READY.
     Ready,
     /// `NEW_TICKETS`: the resumption tickets the server issued, sent inside the protected channel.

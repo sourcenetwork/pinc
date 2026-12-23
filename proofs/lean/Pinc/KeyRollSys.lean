@@ -16,6 +16,8 @@ timeout, the floors), for two connections over a network that loses, reorders an
 * `Node.recvKeys` (`RecvKeys`), `rekeyRx` (`RekeyRx`), `Begin`, `SendPkt`, `Deliver`, `Tick` are the TLA+ operators.
   The network is the list `net` of every packet ever sent: any packet can be delivered any number of times, at any
   time, in any order (loss is a packet never delivered), and, with `forgeOn`, with its phase bit flipped.
+  A message travels in two halves, one in a packet: `Step.half` is the delivery of a half that did not make its
+  message whole, and a half that goes out alone is a message lost and sent again (`requeue`, `reqLost`).
   Time is explicit: `Tick` adds one to `now`; the probe timeout `pto` is a parameter. The finite bounds `MaxTime`
   and `Sat` of the TLC model are not needed (time is unbounded, counters saturate at `u64::MAX`); the caps `cap`
   (how many fresh atoms a node may draw) and `maxPn` stay as parameters, so every theorem holds for every value.
@@ -27,7 +29,7 @@ timeout, the floors), for two connections over a network that loses, reorders an
   settled roll and is ignored (`acts`); the loss events of the transport are steps (`requeue`, `reqLost`).
 * GHOST state, never read by the machine, only by the statements and the invariants: `Node.ders` (every derivation
   of new keys at this node, in order: whether it was a staging as answerer, the request share, the
-  Diffie-Hellman value, the depth of the key the request arrived under), `Node.promAt` (the last promotion time),
+  value, the depth of the key the request arrived under), `Node.promAt` (the last promotion time),
   and the logs of the system `slog` (every seal), `comp` (every completed answer), `stl` (every staging: the
   answerer, its answer and the position in its derivations) and `breq` (every request begun with the number of
   derivations of the node at that time). They exist to state the properties.
@@ -78,7 +80,7 @@ structure Nxt where
 
 /-- Ghost: one derivation of new keys at a node. `stg` tells a staging (the node answered a request) from a
 completion (the node took the answer to its own request); `rid` is the request share of the roll, `dh` the
-Diffie-Hellman value, `lvl` for a staging the depth of the secret the request packet was sealed under. -/
+value, `lvl` for a staging the depth of the secret the request packet was sealed under. -/
 structure Der where
   stg : Bool
   rid : T
@@ -215,7 +217,7 @@ def acts (m : Msg) (sel : Sel) : Bool := m.answer || sel != .prev
 def canRx (P : Params) (s : Node) (m : Msg) (me : Bool) : Bool :=
   m.answer || isDupMsg s m || gated s m || decide (s.ctr < P.cap me) || (s.roll.dialer && !s.roll.isIdle)
 
-/-- Ghost: a completed answer: the node, the Diffie-Hellman value it computed, the one the answerer used, the
+/-- Ghost: a completed answer: the node, the value it computed, the one the answerer used, the
 request the answer answers and the request that was out. -/
 structure Comp where
   n : Bool
@@ -237,14 +239,14 @@ structure Rk where
   st : Option StRec
 
 /-- The answer switches the sending key (`RekeyRx`, answer taken): the roll `r` after the answer, the
-Diffie-Hellman value `dh` and the peer's switch number `pspn`; `rid` is the request that was out. -/
+value `dh` and the peer's switch number `pspn`; `rid` is the request that was out. -/
 def Node.consumed (s : Node) (r : Roll) (dh : T) (pspn : Nat) (rid : T) : Node :=
   { s with roll := r, nxt := some ⟨PK.new (.roll s.cur.sec dh) (s.cur.g + 1), pspn⟩,
            sk := PK.new (.roll s.sk.sec dh) (s.sk.g + 1), sph := !s.sph, reqAt := none,
            ders := s.ders ++ [⟨false, rid, dh, 0⟩] }
 
 /-- A request is answered with fresh keys (`RekeyRx`, request staged): the roll `r` after the request, the answer
-`ans`, the Diffie-Hellman value `dh`; `rid` the request share and `lvl` the depth of its packet's secret. -/
+`ans`, the value `dh`; `rid` the request share and `lvl` the depth of its packet's secret. -/
 def Node.staged (s : Node) (r : Roll) (ans : Msg) (dh : T) (rid : T) (lvl : Nat) : Node :=
   { s with roll := r, out := some ans, ctr := s.ctr + 1, ders := s.ders ++ [⟨true, rid, dh, lvl⟩],
            stg := some (PK.new (.roll s.sk.sec dh) (s.sk.g + 1)),
@@ -383,6 +385,16 @@ def deliverUpd (P : Params) (S : Sys) (n : Bool) (p : Pkt) (forged : Bool) : Sys
     | none => ⟨r.1, none, none⟩
   { (S.setNode n rk.s) with comp := addOpt rk.comp S.comp, stl := addOpt rk.st S.stl }
 
+/-- A packet whose REKEY half did not make its message whole (a message travels in two halves, one in a packet, and the
+receiver acts when it holds both: `Pinc.RekeyParts`). To the receiver it is a packet that says nothing: the keys layer
+opens it and marks its number. Which half completes a message depends on what arrived before, so any delivery of a
+packet with a message may be one of these. -/
+def Pkt.half (p : Pkt) : Pkt := { p with pl := none }
+
+/-- The guard of the delivery of such a packet: the one of `Deliver`, for a packet that carries a message. -/
+def halfOk (P : Params) (S : Sys) (n : Bool) (p : Pkt) (f : Bool) : Bool :=
+  S.net.contains p && decide (p.src = !n) && (!f || P.forgeOn) && p.pl.isSome
+
 def tickUpd (S : Sys) : Sys := { S with now := S.now + 1 }
 
 /-- `RequeueAnswer(n)` (`Keys::requeue_answer`): a lost answer is queued again. Guard and update. -/
@@ -400,6 +412,7 @@ inductive Step (P : Params) : Sys → Sys → Prop
   | begin (S : Sys) (n : Bool) : beginOk P S n = true → Step P S (beginUpd S n)
   | send (S : Sys) (n w : Bool) : sendOk P S n w = true → Step P S (sendUpd P S n w)
   | deliver (S : Sys) (n : Bool) (p : Pkt) (f : Bool) : deliverOk P S n p f = true → Step P S (deliverUpd P S n p f)
+  | half (S : Sys) (n : Bool) (p : Pkt) (f : Bool) : halfOk P S n p f = true → Step P S (deliverUpd P S n p.half f)
   | tick (S : Sys) : Step P S (tickUpd S)
   | requeue (S : Sys) (n : Bool) : requeueOk S n = true → Step P S (requeueUpd S n)
   | reqLost (S : Sys) (n : Bool) : reqLostOk S n = true → Step P S (reqLostUpd S n)

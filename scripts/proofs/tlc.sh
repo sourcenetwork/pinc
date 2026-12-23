@@ -33,7 +33,10 @@ par run_tlc keyroll_forge KeyRoll KeyRoll_forge
 par witness_tlc keyroll_good KeyRoll KeyRoll_good NotGood
 par run_tlc keyroll_stale KeyRoll KeyRoll_stale
 par run_tlc keyroll_gate KeyRoll KeyRoll_gate
-par witness_tlc keyroll_xbroken KeyRoll KeyRoll_xbroken PostCompromiseX
+par witness_tlc keyroll_bothbroken KeyRoll KeyRoll_bothbroken PostCompromiseBoth
+par run_tlc rekeyparts RekeyParts RekeyParts
+par witness_tlc rekeyparts_nomatch RekeyParts RekeyParts_nomatch NoMix
+par witness_tlc rekeyparts_noforget RekeyParts RekeyParts_noforget TwoHalves
 par run_tlc labels Labels Labels
 par run_tlc crypto_kdf CryptoKdf CryptoKdf
 par run_tlc crypto_identity CryptoIdentity CryptoIdentity

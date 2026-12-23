@@ -15,10 +15,10 @@
 
 PINC is a peer-to-peer networking stack for Rust, written SANS-IO. It has its own encrypted, reliable transport
 (PINCER) with a hybrid post-quantum handshake (X25519 plus ML-KEM-768). A resumed session runs both exchanges again, with
-fresh keys, and a chain of resumptions ends with a full handshake once a day by default. The key roll is an X25519
-ratchet, so with X25519 broken it does not recover a session whose keys were stolen. On top of
-that core it builds membership, verified value transfer with no size limit, broadcast, set reconciliation and
-delay-tolerant delivery. It runs from a microcontroller to a data centre and in the browser, and you write your own
+fresh keys, and a chain of resumptions ends with a full handshake once a day by default. Each key roll runs both
+exchanges too, so a session whose keys were stolen recovers even with one of the two broken. On top of that core it
+builds membership, verified value transfer with no size limit, broadcast, set reconciliation and delay-tolerant
+delivery. It runs from a microcontroller to a data centre and in the browser, and you write your own
 protocols on top of it.
 
 PINC is a library, not a framework:

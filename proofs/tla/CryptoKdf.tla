@@ -21,8 +21,10 @@
 (*   AmbiguousWithoutLength  the same without the common length is false   *)
 (*   ExtractInjective, NodeIdInjective, HybridInjective                    *)
 (*   SitesSeparated    calls of different sites differ                     *)
-(*   TicketRoles       the one label with two roles (ticket) gives         *)
-(*                     materials of 24 and 64 bytes                        *)
+(*   TicketRoles       the ticket label has two roles, whose materials are *)
+(*                     24 and 64 bytes                                     *)
+(*   KeyRollIdRoles    the key roll id label has two roles, whose          *)
+(*                     materials are 1218 and 2340 bytes                   *)
 (*   OutLength, OutPrefix  the output has the length asked for and a       *)
 (*                     shorter output is a prefix of a longer one          *)
 (*   ChainInjective    a chain of derivations is injective in its start    *)
@@ -31,7 +33,8 @@
 (* TraceCrypto.tla checks the recorded calls of the code against these     *)
 (* operators. Lean counterpart: proofs/lean/Pinc/CryptoKdf.lean            *)
 (* (expandCall_injective, registry_bytes_nodup, sites_separated,           *)
-(* ticket_roles_separate, out_prefix, chain_injective).                    *)
+(* ticket_roles_separate, key_roll_id_roles_separate, out_prefix,          *)
+(* chain_injective).                                                       *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -102,12 +105,16 @@ SitesSeparated ==
     /\ \A p \in Prks : \A c \in Ctxs : \A d \in Ctxs : \A l \in ExpandLabels : \A m \in ExpandLabels :
            l # m => ExpandCall(p, l, c) # ExpandCall(p, m, d)
 
-(* the roles of the labels, read from the call sites: only the ticket label is used both as the label of a
-   transcript (the ticket context: a 16-byte id and a 6-byte credit record, each with a 1-byte length) and as the
-   label of an expand (a 32-byte secret and a 32-byte context hash) *)
+(* the roles of the labels, read from the call sites: two labels have two. The ticket label is the label of a
+   transcript (the ticket context: a 16-byte id and a 6-byte credit record, each with a 1-byte length) and of an
+   expand (a 32-byte secret and a 32-byte context hash). The key roll id label is that of two transcripts: a request's
+   body (1216 bytes, with a 2-byte length), and a request's body with its answer's (1120 bytes, with a 2-byte length) *)
 TicketTranscriptLen == (1 + 16) + (1 + 6)
 TicketExpandLen == 32 + 32
 TicketRoles == TicketTranscriptLen # TicketExpandLen
+KeyRollRequestLen == 2 + 1216
+KeyRollExchangeLen == KeyRollRequestLen + (2 + 1120)
+KeyRollIdRoles == KeyRollRequestLen # KeyRollExchangeLen
 
 OutLength == \A c \in {ExpandCall(p, "PINC 2026 v1 packet key", <<>>) : p \in Prks} : \A n \in 0..4 : Len(Out(c, n)) = n
 OutPrefix == \A c \in {ExpandCall(p, "PINC 2026 v1 packet key", <<>>) : p \in Prks} : \A n, m \in 0..4 :
