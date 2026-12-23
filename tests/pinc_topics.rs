@@ -14,7 +14,7 @@ mod pinc_common;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use pinc::{Admission, Direction, ErrorKind, Event, Limits, NodeId, Relay};
+use pinc::{Admission, Direction, ErrorKind, Event, Identity, IdentityAlg, Limits, NodeId, Relay};
 use pinc_common::within;
 
 /// Refuses one peer, admits the others.
@@ -115,6 +115,40 @@ async fn a_raw_request_and_its_response_cross_two_topics_through_a_hub() {
         assert_eq!(payload, b"answer:who");
         assert_eq!(origin, b.id(), "the answer is signed by the service");
         assert_eq!(hop, hub.id(), "it came through the hub");
+        assert!(!direct);
+    })
+    .await;
+}
+
+/// Hybrid (Ed25519 and ML-DSA-65) identities made from seeds: the sessions with the hub come up, and a topic message
+/// reaches the other member with its origin's hybrid signature, which every receiver verifies.
+#[nuclei::test]
+async fn hybrid_identities_exchange_signed_topic_messages_through_a_hub() {
+    const T: &[u8] = b"hybrid";
+    let id = |tag: u8| Identity::from_seed_alg(IdentityAlg::Hybrid, &[tag; 64]).unwrap();
+    let hub = lo_endpoint!(pinc_common::builder().identity(id(10)).hub());
+    run(&hub);
+    let relay = hub_relay(hub.local_addr(), hub.id());
+    let a = lo_endpoint!(pinc_common::builder().identity(id(1)).relays([relay]));
+    let b = lo_endpoint!(pinc_common::builder().identity(id(2)).relays([relay]));
+    assert!([a.id(), b.id(), hub.id()].iter().all(|n| n.alg == IdentityAlg::Hybrid));
+    run(&a);
+    run(&b);
+    within(120, async {
+        assert!(a.join(T, &[]).await.unwrap());
+        assert!(b.join(T, &[]).await.unwrap());
+        let mut got = None;
+        for _ in 0..200 {
+            a.publish(T, b"signed twice", None).await.unwrap();
+            if let Some(m) = next_message!(b, 300) {
+                got = Some(m);
+                break;
+            }
+        }
+        let (topic, origin, hop, direct, payload) = got.expect("no message reached the other member");
+        assert_eq!((topic.as_slice(), payload.as_slice()), (T, &b"signed twice"[..]));
+        assert_eq!(origin, a.id(), "the message is signed by its origin's hybrid key");
+        assert_eq!(hop, hub.id());
         assert!(!direct);
     })
     .await;

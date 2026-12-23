@@ -28,7 +28,7 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use pinc::relay::{CarrierFns, MemStore, Peer, Relay as RelayHost};
+use pinc::relay::{CarrierFns, Carriers as RelayCarriers, MemStore, Peer, Relay as RelayHost};
 use pinc::{
     CarrierKind, Discovery, Endpoint, Error, ErrorKind, Event, Hosted, NoDiscovery, NodeId, PeerRecord, Records, Relay,
     Rendezvous,
@@ -221,16 +221,9 @@ fn member_relays<D: Discovery + 'static>(
         .unwrap()
 }
 
-/// The endpoint that is the relay and the hub: its members' carriers arrive on `accepted`.
-fn relay_endpoint(
-    net: Rc<Net>,
-    at: SocketAddr,
-    accepted: Receiver<(Pipe, CarrierKind)>,
-    store: MemStore,
-) -> Endpoint<impl Hosted> {
-    let rx = net.attach(at);
-    let n = net;
-    let carriers = CarrierFns::new(
+/// The relay's end of its members' carriers, which arrive on `accepted`.
+fn relay_carriers(accepted: Receiver<(Pipe, CarrierKind)>) -> impl RelayCarriers {
+    CarrierFns::new(
         async move || -> pinc::Result<(Pipe, CarrierKind)> {
             accepted
                 .recv()
@@ -253,26 +246,52 @@ fn relay_endpoint(
             (r, buf)
         },
         async |_p: Pipe| {},
-    );
-    pinc_common::builder()
-        .seed(&[0x70; 32])
-        .unwrap()
-        .hub()
-        .local_addr(at)
-        .relay_role(RelayHost::builder().store(store), carriers)
-        .build(
-            async move |buf: &mut [u8]| {
-                let (d, from) = rx.recv().await.map_err(|_| broken())?;
-                buf[..d.len()].copy_from_slice(&d);
-                Ok((d.len(), from))
-            },
-            async move |pkt: &[u8], to: SocketAddr| {
-                n.send(at, to, pkt);
-                Ok(pkt.len())
-            },
-            async |at: Instant| nuclei::time::sleep_until_precise(at).await,
-        )
-        .unwrap()
+    )
+}
+
+/// The endpoint that is the hub, with the role `$role` gives its builder.
+macro_rules! hub_endpoint {
+    ($net:expr, $at:expr, $role:expr) => {{
+        let (n, at) = ($net, $at);
+        let rx = n.attach(at);
+        let builder = pinc_common::builder().seed(&[0x70; 32]).unwrap().hub().local_addr(at);
+        $role(builder)
+            .build(
+                async move |buf: &mut [u8]| {
+                    let (d, from) = rx.recv().await.map_err(|_| broken())?;
+                    buf[..d.len()].copy_from_slice(&d);
+                    Ok((d.len(), from))
+                },
+                async move |pkt: &[u8], to: SocketAddr| {
+                    n.send(at, to, pkt);
+                    Ok(pkt.len())
+                },
+                async |at: Instant| nuclei::time::sleep_until_precise(at).await,
+            )
+            .unwrap()
+    }};
+}
+
+/// The endpoint that is the relay and the hub: its members' carriers arrive on `accepted`.
+fn relay_endpoint(
+    net: Rc<Net>,
+    at: SocketAddr,
+    accepted: Receiver<(Pipe, CarrierKind)>,
+    store: MemStore,
+) -> Endpoint<impl Hosted> {
+    let (relay, carriers) = (RelayHost::builder().store(store), relay_carriers(accepted));
+    hub_endpoint!(net, at, |b: pinc::Builder| b.relay_role(relay, carriers))
+}
+
+/// The hub that is a relay too only if `relays`, which is known only at run time: one type of endpoint either way.
+fn maybe_relay_endpoint(
+    net: Rc<Net>,
+    at: SocketAddr,
+    accepted: Receiver<(Pipe, CarrierKind)>,
+    relays: bool,
+) -> Endpoint<impl Hosted> {
+    let relay = relays.then(|| (RelayHost::builder().store(MemStore::new()), relay_carriers(accepted)));
+    hub_endpoint!(net, at, |b: pinc::Builder| b.optional_relay_role(relay))
 }
 
 /// The relay tunnels to a member it heard within the hub's freshness bound: wait the bound out, and a second more, so
@@ -309,12 +328,20 @@ fn rig(apart: bool) -> Rig<impl Hosted + 'static, impl Hosted + 'static, impl Ho
 
 /// [`rig`] with the relay's record store given, so a test can read what it holds.
 fn rig_with(apart: bool, store: MemStore) -> Rig<impl Hosted + 'static, impl Hosted + 'static, impl Hosted + 'static> {
+    rig_around(apart, |net, at, accepted| relay_endpoint(net, at, accepted, store))
+}
+
+/// [`rig`] around the relay endpoint `make` builds from the network, its address and its members' carriers.
+fn rig_around<R: Hosted + 'static>(
+    apart: bool,
+    make: impl FnOnce(Rc<Net>, SocketAddr, Receiver<(Pipe, CarrierKind)>) -> Endpoint<R>,
+) -> Rig<R, impl Hosted + 'static, impl Hosted + 'static> {
     let net = Net::new();
     if apart {
         net.cut(addr(A_ADDR), addr(B_ADDR));
     }
     let (to_relay, accepted) = unbounded();
-    let relay = relay_endpoint(Rc::clone(&net), addr(RELAY_ADDR), accepted, store);
+    let relay = make(Rc::clone(&net), addr(RELAY_ADDR), accepted);
     let known = Relay::new(relay.id())
         .with_udp(addr(RELAY_ADDR))
         .with_tcp(addr(RELAY_ADDR));
@@ -386,6 +413,11 @@ async fn echo<R: Hosted, A: Hosted + 'static, B: Hosted>(rig: &Rig<R, A, B>) -> 
 async fn topics<R: Hosted, A: Hosted + 'static, B: Hosted + 'static>(rig: &Rig<R, A, B>) {
     assert!(rig.b.join(b"relay/topic", &[]).await.unwrap());
     assert!(rig.a.join(b"relay/topic", &[]).await.unwrap());
+    talk(rig).await;
+}
+
+/// A message each way on the topic both members joined, through the hub.
+async fn talk<R: Hosted, A: Hosted + 'static, B: Hosted + 'static>(rig: &Rig<R, A, B>) {
     // A subscription takes a moment to reach the hub: publish until the other end hears it.
     let mut got = None;
     for _ in 0..200 {
@@ -479,6 +511,41 @@ async fn the_same_with_members_that_cannot_reach_each_other_so_the_bytes_go_thro
             s.datagrams_in > 0 && s.datagrams_out > 0,
             "the relay used the endpoint's socket: {s:?}"
         );
+    })
+    .await;
+}
+
+/// The role chosen at run time and taken: the endpoint relays as one that always has the role.
+#[nuclei::test]
+async fn a_relay_role_chosen_at_run_time_carries_its_members_packets() {
+    let rig = rig_around(true, |net, at, accepted| maybe_relay_endpoint(net, at, accepted, true));
+    within(120, async {
+        both_carriers_open(&rig).await;
+        echo(&rig).await;
+        assert!(carried(&rig.relay) > 0, "the relay carried the members' packets");
+        topics(&rig).await;
+        records(&rig).await;
+        assert!(rig.relay.close_relay_carrier(&rig.a.id()), "A held a carrier here");
+        assert!(rig.relay.next_relay_event().is_some(), "the role reports its carriers");
+    })
+    .await;
+}
+
+/// The role chosen at run time and left out: the endpoint is still its members' hub, over UDP, and relays nothing.
+#[nuclei::test]
+async fn a_relay_role_left_out_at_run_time_leaves_a_hub_that_relays_nothing() {
+    let rig = rig_around(false, |net, at, accepted| {
+        maybe_relay_endpoint(net, at, accepted, false)
+    });
+    within(120, async {
+        topics(&rig).await;
+        assert!(rig.relay.relay_stats().is_none());
+        assert!(rig.relay.next_relay_event().is_none());
+        assert!(!rig.relay.close_relay_carrier(&rig.a.id()));
+        // the end of a run without the role leaves the endpoint as it was: the next run serves again
+        drop(rig.relay_run.borrow_mut().take());
+        *rig.relay_run.borrow_mut() = Some(run_task(&rig.relay));
+        talk(&rig).await;
     })
     .await;
 }

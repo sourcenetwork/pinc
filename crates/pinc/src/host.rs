@@ -52,7 +52,7 @@ pub trait Hosted: sealed::Sealed {
     type Platform: Platform;
     /// The carriers to relays.
     type Carriers: Carriers<Self::Platform>;
-    /// The relay role of the endpoint: the unit type when it has none.
+    /// The relay role of the endpoint: the unit type when it can have none.
     type Role: Role;
 
     /// The most bytes one receive can fill: one datagram one byte longer than the endpoint takes (so a longer one shows
