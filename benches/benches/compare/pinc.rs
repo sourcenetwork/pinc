@@ -1,11 +1,12 @@
 //! The comparison harness for PINC, on the nuclei runtime the way a host would run it (see `compare/mod.rs`).
 //!
 //! Defaults: `Pinc::builder()` with the default limits on the server (1024 sessions, 512 chunks of 16 KiB per session,
-//! 256 KiB stream windows). A client endpoint holds one session, so it asks for exactly one (`connections: 1`); the
-//! endpoint reserves its tables for the smallest shape that holds the request, which is what the documentation tells a
-//! host to do. The endpoint's three I/O calls are a type here (`Net`, an `Io`), not closures, only so the harness can
-//! write the endpoint's type down; the facade's own calls are made directly, with no boxing and no `unsafe`. Everything
-//! runs on the thread that started it, one endpoint per thread, as the facade is meant to be used.
+//! 256 KiB stream windows), plus early data, which the resumed scenario measures. A client endpoint holds one session,
+//! so it asks for exactly one (`connections: 1`); the endpoint reserves its tables for the smallest shape that holds the
+//! request, which is what the documentation tells a host to do. The endpoint's three I/O calls are a type here (`Net`,
+//! an `Io`), not closures, only so the harness can write the endpoint's type down; the facade's own calls are made
+//! directly, with no boxing and no `unsafe`. Everything runs on the thread that started it, one endpoint per thread, as
+//! the facade is meant to be used.
 //!
 //! With `--endpoints=per-core` (see `compare/mod.rs`) the server runs one endpoint on every worker of the runtime, all
 //! with one identity, each on a socket of its own on one port (`SO_REUSEPORT`: the kernel spreads peers among them by
@@ -174,6 +175,8 @@ fn endpoint(sock: Handle<UdpSocket>, limits: Limits, seed: Option<&[u8; 32]>, ru
     let ep = builder
         .alpn(ALPN.to_vec())
         .limits(limits)
+        // The resumed scenario measures the first byte sent with the first flight, as the other libraries send theirs.
+        .early_data(true)
         .local_addr(sock.local_addr()?)
         // The loopback device carries datagrams of any size, so the endpoint may probe its largest. `PINC_BENCH_MTU`
         // states another interface size, such as the 1500 bytes of an ordinary network.

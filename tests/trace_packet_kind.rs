@@ -173,7 +173,7 @@ fn pair(a: &str, b: &str) -> Vec<u8> {
 
 /// A resumed dialing side and a resumed responder on a link, handed to `f`.
 fn with_resumed<R>(seed: u64, f: impl FnOnce(&mut Net<'_, '_>) -> R) -> R {
-    let mut world = World::new(IdentityAlg::Ed25519);
+    let mut world = World::early(IdentityAlg::Ed25519);
     let mut tickets = first_session(&mut world);
     let ticket = tickets.take(&world.rp.id.node_id(), ALPN, T0).unwrap();
     let (mut sa, mut sb) = (Store::new(true), Store::new(false));

@@ -36,6 +36,7 @@ fn endpoint_config<S, A>(cfg: &CoreConfig<S, A>, seed: u64) -> pinc_core::Endpoi
     ecfg.conn.send_window = cfg.limits.send_window;
     ecfg.conn.credit = pinc_security::CreditRecord::new(cfg.limits.stream_window, cfg.limits.streams, u16::MAX);
     ecfg.conn.tail_repair = !(cfg.hub || cfg.relaying);
+    ecfg.conn.early_data = cfg.early_data;
     if cfg.recv_buffer > 0 {
         let windows = pinc_core::first_windows_for(cfg.recv_buffer as u64);
         ecfg.first_windows = windows;
@@ -228,6 +229,7 @@ mod tests {
             max_gso: 1,
             mtu: 1500,
             recv_buffer: 0,
+            early_data: false,
             locals: vec!["127.0.0.1:1".parse().unwrap()],
             relays: Vec::new(),
             hub: false,

@@ -92,6 +92,12 @@ pub struct Config {
     /// Whether a burst that drained the send queue on a lossy direct path may be followed by a tail repair packet. Off
     /// for the sessions of a node that serves a relay.
     pub tail_repair: bool,
+    /// Whether a resumed connection sends (as the client) and accepts (as the server) 0-RTT data. Off by default: a
+    /// client that resumes holds its data until the server answered, and a server drops the 0-RTT packets it is sent,
+    /// whose client then sends their data again under the 1-RTT keys. Early data is as secret as the ticket's key
+    /// only, and whoever records a first flight can hold it back and deliver it later, after the client sent the same
+    /// data over another session: turn it on only for data that may be read twice.
+    pub early_data: bool,
     /// The slack of the rate gate on round trips between 2 ms and 250 ms, in bytes; `None` keeps the default.
     pub gate_slack: Option<u64>,
     /// Acknowledge every this-many ack-eliciting packets instead of every 2nd (3rd for bulk): 4 for a member's
@@ -130,6 +136,7 @@ impl Config {
             probe_mtu: true,
             flight_split: false,
             tail_repair: true,
+            early_data: false,
             gate_slack: None,
             ack_every: None,
             interface_mtu: 1500,
@@ -158,7 +165,8 @@ pub struct ClientParams<'a> {
     pub prekey: &'a PrekeyInfo,
     /// Whether the peer is known to cache the prekey (try the short first flight).
     pub peer_has_prekey: bool,
-    /// A ticket for this peer and protocol: the connection resumes and may send 0-RTT data.
+    /// A ticket for this peer and protocol: the connection resumes, and may send 0-RTT data if [`Config::early_data`]
+    /// is on.
     pub ticket: Option<Ticket>,
     /// The path the first flight leaves on.
     pub path: PathId,

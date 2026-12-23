@@ -488,7 +488,7 @@ fn a_reset_drops_the_buffers_of_the_stream() {
 #[test]
 fn rejected_resumption_falls_back_and_sends_early_data_again() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let mut tickets = first_session(&mut w);
         let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
         // The server forgot its tickets: the Hello is rejected and a full handshake follows.
@@ -539,7 +539,7 @@ fn short_initial_hit_and_miss() {
 #[test]
 fn resumption_delivers_zero_rtt_data() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let mut tickets = first_session(&mut w);
         let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -627,7 +627,7 @@ fn zero_rtt_refuses(name: &'static str) {
         .unwrap()
         .1;
     big_stack(move || {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));
         let (mut net, id) = zero_rtt_with(&mut w, &mut sa, &mut sb, &raw);
         assert!(
@@ -666,7 +666,7 @@ refused_in_zero_rtt! {
 #[test]
 fn a_zero_rtt_packet_with_the_frames_a_client_sends_there_is_applied() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));
         let raw = encoded(&[
             Frame::Ping,
@@ -687,7 +687,7 @@ fn a_zero_rtt_packet_with_the_frames_a_client_sends_there_is_applied() {
 #[test]
 fn zero_rtt_data_that_overtakes_the_hello_waits_for_its_keys() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let mut tickets = first_session(&mut w);
         let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -716,7 +716,7 @@ fn zero_rtt_data_that_overtakes_the_hello_waits_for_its_keys() {
 #[test]
 fn an_answer_that_overtakes_the_resume_reply_waits_for_its_keys() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let mut tickets = first_session(&mut w);
         let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -749,7 +749,7 @@ fn an_answer_that_overtakes_the_resume_reply_waits_for_its_keys() {
 #[test]
 fn zero_rtt_replay_is_rejected() {
     big_stack(|| {
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         let mut tickets = first_session(&mut w);
         let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
         let first_flight = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<u8>>::new()));

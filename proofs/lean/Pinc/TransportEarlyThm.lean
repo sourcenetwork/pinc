@@ -7,10 +7,11 @@ import Pinc.TransportEarly
 What the model proves about the buffer of early packets, for any bound `cap` and any run of packets:
 
 - the buffer holds at most `cap` packets, oldest first in the order of arrival, and only while the connection is
-  handshaking; a 0-RTT packet is in it only on a server (`Inv`, `recv_inv`, `established_inv`, `shut_inv`);
-- a packet is kept exactly when it is eligible (a 0-RTT packet on a server in its handshake without early keys, a
-  1-RTT packet in a handshake before the 1-RTT keys exist: `eligible_iff`) and the buffer has a place and the pool
-  has room, and then it goes last (`recv_held`); no other packet is held (`recv_held_eligible`);
+  handshaking; a 0-RTT packet is in it only on a server that takes early data (`Inv`, `recv_inv`, `established_inv`,
+  `shut_inv`);
+- a packet is kept exactly when it is eligible (a 0-RTT packet on a server that takes early data, in its handshake
+  without early keys, a 1-RTT packet in a handshake before the 1-RTT keys exist: `eligible_iff`) and the buffer has a
+  place and the pool has room, and then it goes last (`recv_held`); no other packet is held (`recv_held_eligible`);
 - when the buffer is full the packet that arrives is the one lost and the packets held stay, counted as dropped
   (`recv_full`): an attacker who fills the buffer with junk first makes every later early packet, real ones too, be
   refused until the session is established; the handshake messages themselves are not held (they are Handshake
@@ -38,11 +39,11 @@ structure Inv (cap : Nat) (c : C) : Prop where
   bound : c.q.length ≤ cap
   sorted : (c.q.map Pkt.id).Pairwise (· < ·)
   phase : c.q ≠ [] → c.ph = .hs
-  kinds : ∀ p ∈ c.q, p.kind = .z → c.client = false
+  kinds : ∀ p ∈ c.q, p.kind = .z → c.takes = true
 
 theorem eligible_iff (c : C) (p : Pkt) :
     eligible c p = true ↔
-      c.ph = .hs ∧ ((p.kind = .z ∧ c.er = false ∧ c.client = false) ∨ (p.kind = .s ∧ c.rv = false)) := by
+      c.ph = .hs ∧ ((p.kind = .z ∧ c.er = false ∧ c.takes = true) ∨ (p.kind = .s ∧ c.rv = false)) := by
   rcases p with ⟨id, k, f⟩
   cases k <;> simp [eligible]
 
@@ -53,7 +54,7 @@ theorem shut_inv (cap : Nat) (c : C) : Inv cap (shut c) :=
 
 theorem direct_shape (c : C) (p : Pkt) :
     (((direct c p).2.q = c.q ∧ (direct c p).2.ph = c.ph) ∨ ((direct c p).2.q = [] ∧ (direct c p).2.ph = .closed)) ∧
-      (direct c p).2.client = c.client ∧ (direct c p).2.rv = c.rv ∧ (direct c p).2.rx = c.rx ∧
+      (direct c p).2.takes = c.takes ∧ (direct c p).2.rv = c.rv ∧ (direct c p).2.rx = c.rx ∧
       (direct c p).2.nb = c.nb ∧ (direct c p).2.nd = c.nd := by
   rcases c with ⟨cl, ph, er, rv, q, nb, nd, nu, rx, nr⟩
   rcases p with ⟨id, k, f⟩
@@ -255,7 +256,7 @@ theorem recv_full (c : C) (cap : Nat) (room : Bool) (p : Pkt) (dlen : Nat) (h : 
 /-- Only a packet the documented rule makes eligible is ever held. -/
 theorem recv_held_eligible (c : C) (cap : Nat) (room : Bool) (p : Pkt) (dlen : Nat)
     (h : (recv c cap room p dlen).1 = .held) :
-    c.ph = .hs ∧ ((p.kind = .z ∧ c.er = false ∧ c.client = false) ∨ (p.kind = .s ∧ c.rv = false)) := by
+    c.ph = .hs ∧ ((p.kind = .z ∧ c.er = false ∧ c.takes = true) ∨ (p.kind = .s ∧ c.rv = false)) := by
   by_cases hc : c.ph = .closed
   · rw [recv_closed c cap room p dlen hc] at h
     simp at h
@@ -298,7 +299,7 @@ connection tries them all and counts the 1-RTT ones that fail. -/
 theorem drainQ_spec (l : List Pkt) : ∀ c : C, c.ph ≠ .closed →
     (drainQ c l).1.q = [] ∧ (∃ k, (drainQ c l).2 = (l.map Pkt.id).take k) ∧ (drainQ c l).1.rx = c.rx ∧
       (drainQ c l).1.nb = c.nb ∧ (drainQ c l).1.nd = c.nd ∧ (drainQ c l).1.rv = c.rv ∧
-      (drainQ c l).1.client = c.client ∧
+      (drainQ c l).1.takes = c.takes ∧
       ((∀ p ∈ l, p.fate ≠ .closes) →
         (drainQ c l).2 = l.map Pkt.id ∧ (drainQ c l).1.ph = c.ph ∧
           (drainQ c l).1.nu = c.nu + (l.filter (fun p => p.kind = .s ∧ p.fate = .fails)).length) := by

@@ -10,11 +10,13 @@
 (* responder, rejects, tampered and cut messages, an attacker identity as  *)
 (* the dialed peer and as the dialing node, key requests answered late or  *)
 (* failing, ticket expiry, store eviction, export and restore of the       *)
-(* client store) and records one line per step of either machine: the      *)
-(* input message with its length, the outcome (ok, dropped, fatal), the    *)
-(* messages sent, the key request raised, the events and the fingerprints  *)
-(* of the keys. Every public value, transcript hash prefix and key is an   *)
-(* id: one id per distinct byte string.                                    *)
+(* client store, and resumptions between sides that opted in to early data *)
+(* or not) and records one line per step of either machine: the input      *)
+(* message with its length, whether the side takes early data (ed), the    *)
+(* outcome (ok, dropped, fatal), the messages sent, the key request        *)
+(* raised, the events and the fingerprints of the keys. Every public       *)
+(* value, transcript hash prefix and key is an id: one id per distinct     *)
+(* byte string.                                                            *)
 (*                                                                         *)
 (* Each recorded world must be a behaviour of Handshake.tla's machines:    *)
 (* every step is replayed through the SAME step functions (INew,           *)
@@ -210,7 +212,7 @@ StartI ==
            peer == PeerNode(ev.peer)
            al == Alp(ev.alpn)
            c == IF ev.take THEN CTake(cli, peer, al) ELSE [sl |-> cli, tk |-> NoTk]
-           r == INew(inode, ev.s, peer, al, ev.mode = "short", c.tk)
+           r == INew(inode, ev.s, peer, al, ev.mode = "short", c.tk, ev.ed)
        IN /\ ev.op = "start"
           /\ ist[ev.s].ph = "none"
           /\ (ev.mode = "resume") = (c.tk # NoTk)
@@ -279,7 +281,7 @@ RecvR ==
     /\ LET ev == Trace[i]
            old == rst[<<ev.rn, ev.s>>]
            r == IF ev.imal THEN RDrop(old, sto[ev.rn])
-                ELSE RHandle(old, <<RNode(ev.rn), ev.s>>, sto[ev.rn], InputMsg(ev), DrawsOf(ev))
+                ELSE RHandle(old, <<RNode(ev.rn), ev.s>>, sto[ev.rn], InputMsg(ev), DrawsOf(ev), ev.ed)
        IN /\ ev.op = "recv" /\ ev.who = "R"
           /\ InputKnown(ev)
           /\ InputShape(ev)

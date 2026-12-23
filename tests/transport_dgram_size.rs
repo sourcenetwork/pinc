@@ -26,7 +26,7 @@ fn behind_handshake(d: &[u8]) -> Option<&[u8]> {
 /// writes a request of `len` bytes before the dial, so its early data waits behind the Hello, and the responder answers
 /// with `len` bytes as soon as the request is whole. `(sent by the client, datagram)`.
 fn resumed_exchange(len: usize) -> Vec<(bool, Vec<u8>)> {
-    let mut w = World::new(IdentityAlg::Ed25519);
+    let mut w = World::early(IdentityAlg::Ed25519);
     w.cfg.flight_split = true;
     w.cfg.probe_mtu = false;
     let mut tickets = first_session(&mut w);

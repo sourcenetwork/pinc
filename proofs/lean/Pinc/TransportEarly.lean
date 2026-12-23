@@ -7,7 +7,8 @@ A model of the buffer of early packets of `pinc-transport` (`conn/recv.rs` `on_p
 replays the recorded calls of real connections and of the real buffer through these functions; the theorems are
 in `Pinc.TransportEarlyThm`.
 
-A connection is the phase, whether the 0-RTT and the 1-RTT receive keys exist, the packets held (oldest first) and
+A connection is whether it takes early data (a server whose `early_data` is on: a client never does, nor does a server
+that left it off), the phase, whether the 0-RTT and the 1-RTT receive keys exist, the packets held (oldest first) and
 the counters the code keeps. A packet has its place in the order of arrival, a kind (`z` a 0-RTT long packet, `s` a
 1-RTT short one) and a fate when it is opened: it authenticates, it does not, it authenticates and its frames
 close the connection, or it authenticates and carries ACK, CLOSE, REKEY, NEW_TICKETS or PATH_RESPONSE, a frame only
@@ -38,7 +39,7 @@ structure Pkt where
   deriving BEq, Repr
 
 structure C where
-  client : Bool
+  takes : Bool
   ph : Ph := .hs
   er : Bool := false
   rv : Bool := false
@@ -74,11 +75,11 @@ def direct (c : C) (p : Pkt) : Out × C :=
       let c1 := { c with er := false }
       (.ok, if p.fate = .closes then shut c1 else c1)
 
-/-- Whether `on_packet` keeps the packet for want of keys: a 0-RTT packet on a server in its handshake that has no
-early keys yet, a 1-RTT packet in a handshake before the 1-RTT keys exist. -/
+/-- Whether `on_packet` keeps the packet for want of keys: a 0-RTT packet on a server in its handshake that takes
+early data and has no early keys yet, a 1-RTT packet in a handshake before the 1-RTT keys exist. -/
 def eligible (c : C) (p : Pkt) : Bool :=
   decide (c.ph = .hs) && (match p.kind with
-    | .z => decide (c.er = false ∧ c.client = false)
+    | .z => decide (c.er = false ∧ c.takes = true)
     | .s => decide (c.rv = false))
 
 /-- The packet of a datagram that is counted already: held if it is eligible, refused when a 1-RTT packet finds no

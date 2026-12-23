@@ -174,6 +174,9 @@ pub struct Sim<'a> {
     /// The tickets per session and the ticket lifetime in seconds of the responders made from now on.
     pub tps: u8,
     pub life: u32,
+    /// Whether the dialing node and the responders take part in 0-RTT; set before the world's first session.
+    pub i_early: bool,
+    pub r_early: bool,
     exp: Vec<Exp>,
     pub snapshot: Vec<u8>,
 }
@@ -253,6 +256,8 @@ impl<'a> Sim<'a> {
             ests: HashMap::new(),
             tps: 1,
             life: 60,
+            i_early: true,
+            r_early: true,
             exp: Vec::new(),
             snapshot: Vec::new(),
         };
@@ -442,6 +447,7 @@ impl<'a> Sim<'a> {
             ("cid", cid.to_string()),
             ("etids", json_ids(&etids)),
             ("alpn", alpn.to_string()),
+            ("ed", if who == 'I' { self.i_early } else { self.r_early }.to_string()),
         ];
         for (k, v) in ov {
             match kv.iter_mut().find(|(key, _)| key == k) {
@@ -558,6 +564,7 @@ impl<'a> Sim<'a> {
                 prekey: &prekey,
                 peer_has_prekey: short,
                 ticket,
+                early_data: self.i_early,
                 credit: *credit,
             },
         )
@@ -672,6 +679,7 @@ impl<'a> Sim<'a> {
         cfg.tickets_per_session = self.tps;
         cfg.ticket_lifetime_s = self.life;
         cfg.credit = node.credit;
+        cfg.early_data = self.r_early;
         self.resps.push((rn, Responder::new(cfg)));
         s
     }

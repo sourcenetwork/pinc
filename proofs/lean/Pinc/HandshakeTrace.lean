@@ -1,15 +1,16 @@
 import Pinc.Json
-import Pinc.HandshakeSys
+import Pinc.HandshakeOptIn
 
 /-!
 # Replay of the handshake traces
 
 The Lean half of the trace validation of `Initiator`, `Responder` and `ClientTickets`: it reads the `hs` events
 written by the Rust test `trace_handshake` (one per step of either machine, and one per client-store operation) and
-replays every step through the step functions of `Pinc.HandshakeModel` and `Pinc.HandshakeSys` (`INew`, `IHandle`,
-`IKey`, `IRetransmit`, `IShed`, `RHandle`, `RKey`, `RRetransmit`, `RShed`, `CTake`, `CInsertAll`, `CExport`,
-`KeepSeq`, `acceptTks`), which are the transcription of `proofs/tla/HsOps.tla`. It is the port of
-`proofs/tla/TraceHandshake.tla`, operator by operator.
+replays every step through the step functions of `Pinc.HandshakeModel`, `Pinc.HandshakeSys` and `Pinc.HandshakeOptIn`
+(`INewE`, `IHandle`, `IKey`, `IRetransmit`, `IShed`, `RHandleE`, `RKey`, `RRetransmit`, `RShed`, `CTake`, `CInsertAll`,
+`CExport`, `KeepSeq`, `acceptTks`), which are the transcription of `proofs/tla/HsOps.tla`. It is the port of
+`proofs/tla/TraceHandshake.tla`, operator by operator. Whether the stepping side opted in to early data is recorded
+(`ed`).
 
 For each step the replay checks, against the model's result: the outcome (`ok`, `drop`, `fatal`), the events, the
 number, type and length of the messages sent, the key request raised, and for an established session the peer, the
@@ -282,7 +283,7 @@ def replayEvent (ev : J) (w : W) : Except String W := do
     let peer := peerNode (← strF ev "peer")
     let al := alp (← natF ev "alpn")
     let c : CTakeRes := if (← boolF ev "take") then CTake w.cli peer al else ⟨w.cli, none⟩
-    let r := INew w.inode s peer al (mode == "short") c.tk
+    let r := INewE (← boolF ev "ed") w.inode s peer al (mode == "short") c.tk
     check ((w.getI s).ph == .none) "the session started twice"
     check ((mode == "resume") == c.tk.isSome) "resumption and the client store's ticket disagree"
     if let some tk := c.tk then
@@ -315,7 +316,8 @@ def replayEvent (ev : J) (w : W) : Except String W := do
       let sto := w.getS rn
       let cs := drawsOf (← natList (← field ev "etids"))
       let m? ← if imal then pure none else do pure (some (← inputMsg w ev))
-      let r := match m? with | some m => RHandle old (rNode rn) s sto m cs | none => RDrop old sto
+      let ed ← boolF ev "ed"
+      let r := match m? with | some m => RHandleE ed old (rNode rn) s sto m cs | none => RDrop old sto
       let (om', msgs') ← stepOK ev w (viewR old r) w.inode
       slotsOK r.sto.tks ev
       capOK old ev m?

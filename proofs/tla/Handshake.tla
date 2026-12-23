@@ -12,7 +12,10 @@
 (* an initiator node a store of CK tickets (one per peer) that it can      *)
 (* export and restore. Seed adds one ticket per ordered pair of honest     *)
 (* nodes issued by an earlier session that is not modelled, so resumption  *)
-(* can be checked with few sessions.                                       *)
+(* can be checked with few sessions. EarlyOn holds the honest nodes that   *)
+(* opted in to early data: a node outside it never derives an early key    *)
+(* (EarlyOptIn), and its resumptions go as any other's                     *)
+(* (the Handshake_early* configs).                                         *)
 (*                                                                         *)
 (* The network is the set of every message ever sent; any message in it    *)
 (* can be delivered to any session any number of times in any order (drop, *)
@@ -60,6 +63,7 @@ CONSTANTS H1, H2, \* the two honest nodes
           Short,  \* TRUE: an initiator may try the short Initial
           Accept, \* TRUE: finished sessions hand their tickets to the node's store
           Seed,   \* TRUE: one ticket from an earlier session for each ordered pair of honest nodes
+          EarlyOn,\* the honest nodes that opted in to early data (0-RTT), as dialing and as accepting side
           Second, \* the message types a responder session beyond the first receives (a subset of {"Init", "Hello"})
           Retr,   \* TRUE: the loss timers fire (retransmit)
           Forge,  \* TRUE: the attacker also builds Initials, Replies and Hellos of its own; FALSE keeps only the injections the
@@ -82,6 +86,10 @@ vars == <<ist, rst, sto, cli, snap, net, signed, issued>>
 (* session sets for the configs, selected with <- in the .cfg *)
 H == {H1, H2}
 Ids == H \cup {A}
+EarlyBoth == H
+EarlyNone == {}
+EarlyDialer == {H1}
+EarlyResponder == {H2}
 ISess_a == {<<H1, 1>>}
 RSess_a == {<<H2, 1>>}
 ISess_b == {<<H1, 1>>}
@@ -245,7 +253,7 @@ IStart(s) ==
     /\ ist[s].ph = "none" /\ IFirst(s)
     /\ \E peer \in Ids \ {s[1]}, al \in Alps, short \in IF Short THEN BOOLEAN ELSE {FALSE}, take \in BOOLEAN :
         LET c == IF take THEN CTake(cli[s[1]], peer, al) ELSE [sl |-> cli[s[1]], tk |-> NoTk]
-            r == INew(s[1], s[2], peer, al, short, c.tk)
+            r == INew(s[1], s[2], peer, al, short, c.tk, s[1] \in EarlyOn)
         IN /\ ist' = [ist EXCEPT ![s] = r.st]
            /\ cli' = [cli EXCEPT ![s[1]] = c.sl]
            /\ net' = net \cup r.out
@@ -299,7 +307,7 @@ RFirst(s) == IF s[2] = 1 THEN TRUE ELSE rst[<<s[1], s[2] - 1>>].ph # "idle"
 RRecv(s) ==
     /\ RFirst(s)
     /\ \E m \in RPool(s) : \E cs \in IF m.ty \in {"Fin", "Hello"} THEN Draws ELSE {Draw0} :
-        LET r == RHandle(rst[s], s, sto[s[1]], m, cs)
+        LET r == RHandle(rst[s], s, sto[s[1]], m, cs, s[1] \in EarlyOn)
         IN /\ rst' = [rst EXCEPT ![s] = r.st]
            /\ sto' = [sto EXCEPT ![s[1]] = r.sto]
            /\ net' = net \cup r.out
@@ -436,9 +444,33 @@ NoEarly ==
             /\ rst[r].auth
             /\ \E t \in issued : t.tid = rst[r].tid /\ t.psk = rst[r].tpsk /\ Early(CkPsk(t.psk), rst[r].thh) = rst[r].early
 
-(* 0-RTT at most once per ticket: no two responder sessions accepted a Hello with the same ticket (same pre-shared key) *)
+(* 0-RTT at most once per ticket: no two responder sessions accepted a Hello with the same ticket (same pre-shared
+   key), whether or not the responder takes early data *)
 ZeroRttOnce ==
-    \A r1, r2 \in RSess : (r1 # r2 /\ rst[r1].early # NIL /\ rst[r2].early # NIL) => rst[r1].tpsk # rst[r2].tpsk
+    \A r1, r2 \in RSess : (r1 # r2 /\ rst[r1].resumed /\ rst[r2].resumed) => rst[r1].tpsk # rst[r2].tpsk
+
+(* Early data is opt-in: only a node that turned it on ever holds an early key. Without the key a side can neither seal
+   a 0-RTT packet nor open one, so nothing of an application leaves a node that kept it off before the peer answered,
+   and nothing sent early is delivered there, whatever the other side chose. *)
+EarlyOptIn ==
+    /\ \A i \in ISess : ist[i].early # NIL => i[1] \in EarlyOn
+    /\ \A r \in RSess : rst[r].early # NIL => r[1] \in EarlyOn
+
+(* With neither node opted in, no session on either side ever holds an early key *)
+NoEarlyKeys == (\A i \in ISess : ist[i].early = NIL) /\ (\A r \in RSess : rst[r].early = NIL)
+
+(* Statements that are false and must be found so (the witnesses of the early data configs). With both nodes opted
+   in, a dialing and an accepting session do come to hold the same early key (NoSharedEarlyKey, so the switch of each
+   side turns early data on); with neither, a resumption does complete on both sides (NeverResumes, so opting out costs
+   no resumption) *)
+NoSharedEarlyKey == \A i \in ISess, r \in RSess : ist[i].early = NIL \/ rst[r].early # ist[i].early
+NeverResumes ==
+    ~ \E i \in ISess, r \in RSess : ist[i].est /\ ist[i].resumed /\ rst[r].est /\ rst[r].resumed /\ ist[i].thf = rst[r].thf
+
+(* With one node opted in, its own sessions do hold an early key: both statements must be found false as well, or the
+   mixed configs would check a switch that never turned anything on *)
+NoDialerEarlyKey == \A i \in ISess : ist[i].early = NIL
+NoResponderEarlyKey == \A r \in RSess : rst[r].early = NIL
 
 (* The prekey cache only holds hashes of prekeys whose initiator finished a handshake *)
 CacheAuthenticated ==
@@ -458,7 +490,7 @@ RejectsOnlyFallback ==
                \/ (/\ ist[s].ph = "resume" /\ r.ph = "reply" /\ r.fell /\ r.peer = ist[s].peer /\ ~r.est /\ ~r.auth
                    /\ ~ist[s].est)
     /\ \A s \in RSess : \A m \in RPool(s) :
-        LET r == RHandle(rst[s], s, sto[s[1]], m, Draw0)
+        LET r == RHandle(rst[s], s, sto[s[1]], m, Draw0, s[1] \in EarlyOn)
         IN (\E o \in r.out : o.ty = "PRej") => (r.st = rst[s] /\ r.sto = sto[s[1]])
 
 TypeOK ==
@@ -493,7 +525,7 @@ FallbackKeepsDcid ==
 ResendWithinBudget ==
     \A s \in RSess : rst[s].ph = "resumed" =>
         \A m \in RPool(s) :
-            LET r == RHandle(rst[s], s, sto[s[1]], m, Draw0)
+            LET r == RHandle(rst[s], s, sto[s[1]], m, Draw0, s[1] \in EarlyOn)
             IN rst[s].reply \in r.out =>
                 \/ /\ m.ty = "Hello" /\ r.st.thh = rst[s].thh /\ r.st.spent <= RB
                 \/ /\ m.ty = "Init" /\ m.dc = rst[s].dc /\ m.sc = rst[s].sc

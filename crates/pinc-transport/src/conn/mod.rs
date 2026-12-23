@@ -23,9 +23,11 @@
 //! # Handshake and early data
 //!
 //! Handshake messages travel in long Handshake packets, cut into datagram-sized fragments (see the `handshake`
-//! module). With a ticket the client sends ZeroRtt packets under the early keys in the same datagrams as its Hello;
-//! if the server rejects the ticket, everything sent early is declared lost without a congestion response and goes
-//! out again under the 1-RTT keys. A connection holds at most 8 packets that
+//! module). A client that resumes sends no application data before the server answered, unless
+//! [`Config::early_data`] is on. With it on and a ticket, the client sends ZeroRtt packets under the early keys in the
+//! same datagrams as its Hello; if the server rejects the ticket, everything sent early is declared lost without a
+//! congestion response and goes out again under the 1-RTT keys, and a server that does not take early data leaves it to
+//! the client's loss detection. A connection holds at most 8 packets that
 //! arrived ahead of their keys (a 0-RTT or 1-RTT packet reordered ahead of the handshake message that brings the keys)
 //! and processes them once the keys exist.
 //!
@@ -388,8 +390,9 @@ where
         ConnId::new(raw).ok_or(Failure::InvalidParameter)
     }
 
-    /// Dial a node. The first flight is ready for [`poll_transmit`](Self::poll_transmit) at once; with a ticket the
-    /// client may also write stream and datagram data before the handshake completes (0-RTT).
+    /// Dial a node. The first flight is ready for [`poll_transmit`](Self::poll_transmit) at once. The client may write
+    /// stream and datagram data before the handshake completes; it leaves with the first flight only with a ticket and
+    /// [`Config::early_data`] on (0-RTT), and otherwise once the server answered.
     ///
     /// # Errors
     /// A [`Failure`] if the parameters are invalid (a connection id length outside 1 to 20) or
@@ -423,7 +426,7 @@ where
         let remembered = params.ticket.as_ref().map(|t| *t.peer_credit());
         let (path, path_info) = (params.path, params.path_info);
         Self::base(place, true, true, cfg, res, cid, odcid, env.now, local)?;
-        if let Err(e) = Self::install_initiator(place, env, params, cid, local) {
+        if let Err(e) = Self::install_initiator(place, env, params, cid, local, cfg.early_data) {
             *place = None;
             return Err(e);
         }
@@ -479,6 +482,7 @@ where
         rc.tickets_per_session = params.tickets_per_session;
         rc.ticket_lifetime_s = params.ticket_lifetime_s;
         rc.credit = local;
+        rc.early_data = cfg.early_data;
         let c = Self::base(place, false, false, cfg, res, cid, odcid, env.now, local)?;
         c.install_responder(rc);
         Ok(c)
@@ -493,6 +497,7 @@ where
         params: ClientParams<'_>,
         scid: ConnId,
         credit: CreditRecord,
+        early_data: bool,
     ) -> Result<(), Failure> {
         let init = Initiator::new(
             env,
@@ -504,6 +509,7 @@ where
                 prekey: params.prekey,
                 peer_has_prekey: params.peer_has_prekey,
                 ticket: params.ticket,
+                early_data,
                 credit,
             },
         )?;

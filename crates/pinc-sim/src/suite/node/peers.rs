@@ -123,6 +123,7 @@ impl Core {
             prekey: &prekey,
             peer_has_prekey: false,
             ticket: None,
+            early_data: false,
             credit: CreditRecord::NONE,
         };
         if let Ok(c) = ProtectedCarrier::dial(&mut env, params) {
