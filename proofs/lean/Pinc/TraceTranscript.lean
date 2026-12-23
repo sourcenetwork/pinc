@@ -59,8 +59,8 @@ def fullSpec : List Spec :=
 /-- `hello_transcript`, `absorb_resume_reply` and the tickets of `confirmation`. -/
 def resumeSpec : List Spec :=
   [fx "label" Labels.resumeHandshake.length, fx "version" 1, alpn "alpn", cid "dcid", cid "scid", fx "aead" 1,
-   fx "tid" 16, fx "e" 32, fx "credit" 6, fx "binder" 32, cid "r_scid", fx "r_e" 32, fx "r_credit" 6,
-   vr "tickets" 0 81]
+   fx "tid" 16, fx "e" 32, fx "ek" 1184, fx "credit" 6, fx "binder" 32, cid "r_scid", fx "r_e" 32, fx "ct" 1088,
+   fx "r_credit" 6, vr "tickets" 0 81]
 
 def ticketSpec : List Spec := [fx "tid" 16, fx "credit" 6]
 

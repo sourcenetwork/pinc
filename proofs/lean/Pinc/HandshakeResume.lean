@@ -53,21 +53,23 @@ theorem agreement_resumed {K C : Nat} {g : G} (h : Reach K C g) (i r : Nat × Na
   have hE := EInv_reach h
   have hI := h3.ic i
   have hcr0 := (hI.ne (by simp [hi])).2.1
-  obtain ⟨x, ckp, thh, b, rsc, e, ⟨p, hckp, hthh, hb, hxn⟩, hf, hath, hs, hrv, hrs, hcid⟩ := hI.resDone hi hri
-  obtain ⟨p', e', hthh', hf', hath', hs', hrv', hrs', hcid', hearly, htp, hsgn, hres, hty, hsc, hre, htids, hcr,
+  obtain ⟨x, ckp, thh, b, rsc, e, c, ⟨p, hckp, hthh, hb, hxn⟩, hf, hath, hs, hrv, hrs, hcid⟩ := hI.resDone hi hri
+  obtain ⟨p', e', q', hthh', hf', hath', hs', hrv', hrs', hcid', hearly, htp, hsgn, hres, hty, hsc, hre, htids, hcr,
     hbind, hconf⟩ := rres_of h3 r hrr
-  obtain ⟨D, b2, rsc2, e2, hres2, -⟩ := (h4.iloc i).done hi hri
+  obtain ⟨S, D, b2, rsc2, e2, c2, hres2, -⟩ := (h4.iloc i).done hi hri
   have hth0 := hth
   rw [hf, hf'] at hth
-  obtain ⟨hthe, hth2, hth3, hth4, hth5⟩ := Term.thR.inj hth
+  obtain ⟨hthe, hth2, hth3, hth4, hthc, hth5⟩ := Term.thR.inj hth
   have hth1 := hthe
   rw [hthh, hthh'] at hth1
-  obtain ⟨-, hal, hdc, hsc2, had, htid, hex, hcr2⟩ := Term.thH.inj hth1
+  obtain ⟨-, hal, hdc, hsc2, had, htid, hex, hek, hcr2⟩ := Term.thH.inj hth1
   have hbb : binder p thh = binder p' (g.rst r).thh := hb.symm.trans hth2
   rw [hthe] at hbb
   have hpp : p = p' := (Term.binder.inj hbb).1
   have hdh : Dh x (atomOf e) = Dh (ry r.1 r.2) (atomOf e') := by
     rw [hth4, ← hex]; exact Dh_comm _ _
+  have hkem : DecapE x c = kem (rcoin r.1 r.2) q' := by
+    rw [hthc, ← hek]; simp [DecapE]
   have hck : ckp = (g.ist i).ckpsk := by
     have h1 := hrs.symm.trans hres2
     exact (Term.ck1r.inj (Term.ck2.inj (Term.res.inj h1).1).1).1
@@ -81,10 +83,10 @@ theorem agreement_resumed {K C : Nat} {g : G} (h : Reach K C g) (i r : Nat × Na
   rw [htp, ← hpp, hpt, hk0] at hk'
   have hpeer : (g.ist i).peer = r.1 := (Prod.mk.inj (Option.some.inj hk')).1
   refine ⟨?_, ?_, ?_, ?_, hpeer, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [hs, hrv', ← hth0, hckp, hpp, hdh]
-  · rw [hrv, hs', ← hth0, hckp, hpp, hdh]
-  · rw [hrs, hrs', ← hth0, hckp, hpp, hdh]
-  · rw [hcid, hcid', ← hth0, hckp, hpp, hdh]
+  · rw [hs, hrv', ← hth0, hckp, hpp, hkem, hdh]
+  · rw [hrv, hs', ← hth0, hckp, hpp, hkem, hdh]
+  · rw [hrs, hrs', ← hth0, hckp, hpp, hkem, hdh]
+  · rw [hcid, hcid', ← hth0, hckp, hpp, hkem, hdh]
   · rw [← htr3, htt, hC.own]
   · exact hal
   · exact had
@@ -107,7 +109,7 @@ theorem agreement_flag {K C : Nat} {g : G} (h : Reach K C g) (i r : Nat × Nat) 
     cases hv : (g.ist i).resumed
     · exfalso
       obtain ⟨-, hf5, -⟩ := (h3.ic i).done hi hv
-      obtain ⟨p, e, -, h2, -⟩ := rres_of h3 r hrr
+      obtain ⟨p, e, q, -, h2, -⟩ := rres_of h3 r hrr
       rw [hf5, h2] at hth
       cases hth
     · rfl
@@ -147,8 +149,8 @@ theorem authI_resumed {K C : Nat} {g : G} (h : Reach K C g) (i : Nat × Nat) (hd
   have h3 := Inv3_reach h
   have h4 := Inv4_reach h
   obtain ⟨r, hE, hres, hthf, -, -, -, hr1, -⟩ := h4.ires2 i hd hr
-  obtain ⟨p, e, -, hf', hath', -, -, -, -, -, -, hsgn, -⟩ := rres_of h3 r hres
-  obtain ⟨x, ckp, thh, b, rsc, e2, -, hf, hath, -⟩ := (h3.ic i).resDone hd hr
+  obtain ⟨p, e, q, -, hf', hath', -, -, -, -, -, -, hsgn, -⟩ := rres_of h3 r hres
+  obtain ⟨x, ckp, thh, b, rsc, e2, c2, -, hf, hath, -⟩ := (h3.ic i).resDone hd hr
   have hrr : ((g.ist i).peer, r.2) = r := Prod.ext hr1.symm rfl
   refine ⟨r.2, ?_, ?_⟩
   · rw [hrr]; exact hsgn
@@ -166,15 +168,15 @@ theorem secrecy_init_resumed {K C : Nat} {g : G} (h : Reach K C g) (i : Nat × N
     ¬ Known (g.ist i).send ∧ ¬ Known (g.ist i).recv ∧ ¬ Known (g.ist i).res ∧ ¬ Known (g.ist i).cid := by
   have h3 := Inv3_reach h
   have h4 := Inv4_reach h
-  obtain ⟨x, ckp, thh, b, rsc, e, ⟨p, hckp, hthh, hb, hxn⟩, hf, hath, hs, hrv, hrs, hcid⟩ := (h3.ic i).resDone hd hr
-  obtain ⟨D, b2, rsc2, e2, hres2, -⟩ := (h4.iloc i).done hd hr
+  obtain ⟨x, ckp, thh, b, rsc, e, c, ⟨p, hckp, hthh, hb, hxn⟩, hf, hath, hs, hrv, hrs, hcid⟩ := (h3.ic i).resDone hd hr
+  obtain ⟨S, D, b2, rsc2, e2, c2, hres2, -⟩ := (h4.iloc i).done hd hr
   have hck : ckp = (g.ist i).ckpsk := by
     have h1 := hrs.symm.trans hres2
     exact (Term.ck1r.inj (Term.ck2.inj (Term.res.inj h1).1).1).1
   have hckne : (g.ist i).ckpsk ≠ nil := by rw [← hck, hckp]; intro h; cases h
   obtain ⟨t, ht, hC⟩ := h4.ick i hckne
   have hpt : p = t.psk := Term.ckpsk.inj (hckp.symm.trans (hck.trans hC.ck))
-  have hk : ¬ Known (ck1r ckp (Dh x (atomOf e))) := by
+  have hk : ¬ Known (ck1r ckp (DecapE x c) (Dh x (atomOf e))) := by
     simp only [Known, hckp, hpt]
     exact fun hh => hC.sec hh.1
   obtain ⟨a, b', c, d⟩ := keys_secret _ (g.ist i).thf hk
@@ -201,12 +203,12 @@ theorem secrecy_resp_resumed {K C : Nat} {g : G} (h : Reach K C g) (r : Nat × N
     ¬ Known (g.rst r).early := by
   have h3 := Inv3_reach h
   have h4 := Inv4_reach h
-  obtain ⟨p', e', hthh', hf', hath', hs', hrv', hrs', hcid', hearly, htp, -⟩ := rres_of h3 r hr
+  obtain ⟨p', e', q', hthh', hf', hath', hs', hrv', hrs', hcid', hearly, htp, -⟩ := rres_of h3 r hr
   obtain ⟨tr, htr, htr1, htr2, htr3, htr4⟩ := h4.rok r hr
   have hsec : ¬ Known p' := by
     have := h4.lsec tr htr (by rw [htr3]; exact hp)
     rwa [htr1, htp] at this
-  have hk : ¬ Known (ck1r (ckpsk p') (Dh (ry r.1 r.2) (atomOf e'))) := by
+  have hk : ¬ Known (ck1r (ckpsk p') (kem (rcoin r.1 r.2) q') (Dh (ry r.1 r.2) (atomOf e'))) := by
     simp only [Known]; exact fun hh => hsec hh.1
   obtain ⟨a, b, c, d⟩ := keys_secret _ (g.rst r).thf hk
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
@@ -227,9 +229,9 @@ theorem lateSound {K C : Nat} {g : G} (h : Reach K C g) (i : Nat × Nat) (hd : (
   have h3 := Inv3_reach h
   have h4 := Inv4_reach h
   obtain ⟨r, hE, hres, hthf, -, -, -, hr1, -⟩ := h4.ires2 i hd hr
-  obtain ⟨p, e, hthh, hf', hath', -, -, -, -, -, -, hsgn, -⟩ := rres_of h3 r hres
-  obtain ⟨x, ckp, thh, b, rsc, e2, -, hf, hath, -⟩ := (h3.ic i).resDone hd hr
-  obtain ⟨D, b2, rsc2, e2', -, hf2⟩ := (h4.iloc i).done hd hr
+  obtain ⟨p, e, q, hthh, hf', hath', -, -, -, -, -, -, hsgn, -⟩ := rres_of h3 r hres
+  obtain ⟨x, ckp, thh, b, rsc, e2, c2, -, hf, hath, -⟩ := (h3.ic i).resDone hd hr
+  obtain ⟨S, D, b2, rsc2, e2', c2', -, hf2⟩ := (h4.iloc i).done hd hr
   have hrr : ((g.ist i).peer, r.2) = r := Prod.ext hr1.symm rfl
   refine ⟨⟨r.2, ?_, ?_, ?_⟩, secrecy_init_resumed h i hd hr⟩
   · rw [hrr]; exact hsgn

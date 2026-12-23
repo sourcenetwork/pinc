@@ -11,8 +11,8 @@
 //!
 //! A resumed responder is established at the Hello and keeps its Reply until [`Responder::shed`]: a repeated Hello
 //! gets the Reply again while the repeats total under [`RESEND_BUDGET`] bytes (the initiator's Reply was lost), and
-//! so does a full Initial under the same connection ids and smaller than three times the Reply (the initiator gave
-//! up on the Hello, and its late Reply still completes the session).
+//! so does a full Initial under the same connection ids (the initiator gave up on the Hello, and its late Reply still
+//! completes the session). A short Initial is under a third of the Reply and gets nothing.
 //!
 //! The transport buffers at most 8 early 1-RTT packets until the Finish arrives and never delivers data from an
 //! unauthenticated peer; this crate only reports [`crate::Event::Established`] once the peer is authenticated.
@@ -37,17 +37,19 @@ use crate::message::{
 use crate::outbox::{Outbox, Pending};
 use crate::schedule::{
     HelloFields, InitialFields, absorb_credit, absorb_identity, absorb_reply, absorb_resume_reply, application_secrets,
-    binder, chain, confirmation, early_secret, echo, handshake_keys, hello_transcript, initial_transcript,
+    binder, confirmation, early_secret, echo, handshake_keys, hello_transcript, initial_transcript, mix_shared,
     open_handshake, psk_chain, seal_id_sig, signature_message,
 };
 use crate::session::{EarlyKeys, Env, Established, Output, Traffic};
-use crate::tickets::{DEFAULT_SERVER_TICKETS, DEFAULT_TICKET_LIFETIME_S, ServerTickets, TicketBatch};
+use crate::tickets::{DEFAULT_SERVER_TICKETS, DEFAULT_TICKET_LIFETIME_S, ServerTickets, TicketBatch, resume_until};
 
-/// The most bytes of repeated Hellos and Initials a resumed responder answers with its Reply again.
-pub const RESEND_BUDGET: usize = 4096;
+/// A resumed responder answers a repeated Hello with its Reply again while the repeats it took, Hellos and Initials
+/// together, hold at most this many bytes.
+pub const RESEND_BUDGET: usize = 8192;
 /// A resumed responder sends its Reply again for a full Initial at most this many times the Initial's size.
 pub const RESEND_FACTOR: usize = 3;
-/// The most bytes of full Initials a resumed responder answers with its Reply again.
+/// A resumed responder answers a full Initial with its Reply again while the repeats it took, Hellos and Initials
+/// together, hold at most this many bytes.
 pub const LATE_INITIAL_BUDGET: usize = 16_384;
 
 /// The caches every connection of a responder shares.
@@ -70,7 +72,8 @@ pub struct ResponderConfig {
     pub alpns: AlpnList,
     /// How many tickets to issue after a handshake (at most 4; 0 turns resumption off).
     pub tickets_per_session: u8,
-    /// How long an issued ticket lives, in seconds.
+    /// How long after a full handshake its session and the sessions resumed from it may be resumed, in seconds: no
+    /// ticket this side keeps or issues outlives that.
     pub ticket_lifetime_s: u32,
     /// This node's credit record, sent to every initiator authenticated and remembered by its tickets.
     pub credit: CreditRecord,
@@ -272,6 +275,17 @@ impl Responder {
         }
     }
 
+    /// End the handshake, wherever it stands: like [`Responder::shed`], and every secret of the key exchange and every
+    /// output still queued is wiped, so the machine may be kept to be written over by the next one. One that did not
+    /// establish takes nothing any more.
+    pub fn end(&mut self) {
+        if !matches!(self.state, State::Done | State::Resumed(_)) {
+            self.state = State::Failed;
+        }
+        self.shed();
+        self.out.discard();
+    }
+
     /// Whether a repeated message would still get the Reply again.
     pub const fn keeps_reply(&self) -> bool {
         matches!(self.state, State::Resumed(_))
@@ -341,16 +355,7 @@ impl Responder {
             },
         };
         let ek = p.kem_encaps_key(&ek_bytes).map_err(|_| Failure::InvalidPeerKey)?;
-        let mut seed = env.random::<32>()?;
-        let secret = p.x25519_secret(&seed);
-        seed.zeroize();
-        let e = p.x25519_public(&secret);
-        let ss_x = p.x25519_dh(&secret, &initial.e).map_err(|_| Failure::InvalidPeerKey)?;
-        let mut m = env.random::<32>()?;
-        let encapsulated = p.kem_encapsulate(&ek, &m);
-        m.zeroize();
-        let (ct, ss_k) = encapsulated?;
-        let ct = p.kem_ciphertext_bytes(&ct);
+        let Answer { e, ct, ss_k, ss_x } = answer(env, &ek, &initial.e)?;
         let mut th = th;
         absorb_reply(&mut th, &self.cfg.scid, aead, &e, &ct);
         let th1 = th.snapshot();
@@ -466,14 +471,12 @@ impl Responder {
             peer_credit: w.peer_credit,
             local_credit: self.cfg.credit,
             remembered_credit: CreditRecord::NONE,
+            resume_until: resume_until(env.now, self.cfg.ticket_lifetime_s),
             cid_secret: secrets.cid,
         };
-        session.tickets = stores.tickets.issue_batch(
-            env,
-            &session,
-            usize::from(self.cfg.tickets_per_session),
-            self.cfg.ticket_lifetime_s,
-        )?;
+        session.tickets = stores
+            .tickets
+            .issue_batch(env, &session, usize::from(self.cfg.tickets_per_session))?;
         if let Some((hash, ek)) = &w.prekey {
             stores.prekeys.insert(*hash, ek);
         }
@@ -487,17 +490,7 @@ impl Responder {
         let State::Resumed(r) = &mut self.state else {
             return Err(Failure::UnexpectedMessage);
         };
-        let th_hello = hello_transcript(&HelloFields {
-            version: hello.version,
-            alpn: hello.alpn,
-            dcid: &hello.dcid,
-            scid: &hello.scid,
-            aead: hello.aead,
-            tid: &hello.tid,
-            e: &hello.e,
-            credit: &hello.credit,
-        })
-        .snapshot();
+        let th_hello = hello_transcript(&hello_fields(hello)).snapshot();
         r.spent = r.spent.saturating_add(len);
         if r.th_hello != th_hello || r.spent > RESEND_BUDGET {
             return Err(Failure::UnexpectedMessage);
@@ -537,15 +530,14 @@ impl Responder {
             // Unknown, expired or not matching: tell the initiator to start a full handshake.
             return self.reject(&th_hello, MessageType::ResumeReject);
         };
-        let p = env.provider;
         let ck_psk = psk_chain(&slot.psk);
-        let mut seed = env.random::<32>()?;
-        let secret = p.x25519_secret(&seed);
-        seed.zeroize();
-        let e = p.x25519_public(&secret);
-        let ss_x = p.x25519_dh(&secret, &hello.e).map_err(|_| Failure::InvalidPeerKey)?;
-        absorb_resume_reply(&mut th, &hello.binder, &self.cfg.scid, &e, self.cfg.credit);
-        let ck1 = chain(&ck_psk, ss_x.expose());
+        let ek = env
+            .provider
+            .kem_encaps_key(hello.ek)
+            .map_err(|_| Failure::InvalidPeerKey)?;
+        let Answer { e, ct, ss_k, ss_x } = answer(env, &ek, &hello.e)?;
+        absorb_resume_reply(&mut th, &hello.binder, &self.cfg.scid, &e, &ct, self.cfg.credit);
+        let ck1 = mix_shared(&ck_psk, &ss_k, &ss_x);
         let secrets = application_secrets(&ck1, &th.snapshot());
         let mut session = Established {
             peer: slot.peer,
@@ -561,20 +553,19 @@ impl Responder {
             peer_credit: hello.credit,
             local_credit: self.cfg.credit,
             remembered_credit: slot.credit,
+            resume_until: slot.expiry,
             cid_secret: secrets.cid,
         };
-        session.tickets = stores.tickets.issue_batch(
-            env,
-            &session,
-            usize::from(self.cfg.tickets_per_session),
-            self.cfg.ticket_lifetime_s,
-        )?;
+        session.tickets = stores
+            .tickets
+            .issue_batch(env, &session, usize::from(self.cfg.tickets_per_session))?;
         let mut encoded = [0u8; 81];
         let n = session.tickets.encode(&mut encoded).map_err(Failure::BadPayload)?;
         let confirm = confirmation(&secrets.confirm, &mut th, encoded.get(..n).unwrap_or_default());
         let reply = ResumeReply {
             scid: self.cfg.scid,
             e,
+            ct: &ct,
             tickets: session.tickets,
             credit: self.cfg.credit,
             confirm,
@@ -595,6 +586,33 @@ impl Responder {
     }
 }
 
+/// The responder's half of the two key exchanges, and the secrets they give.
+struct Answer {
+    e: [u8; 32],
+    ct: [u8; KEM_CIPHERTEXT_LEN],
+    ss_k: Secret<32>,
+    ss_x: Secret<32>,
+}
+
+/// Answer the initiator's X25519 public key `e_i` and ML-KEM-768 encapsulation key `ek` with fresh values.
+fn answer<P: Provider>(env: &mut Env<'_, P>, ek: &P::KemEncapsKey, e_i: &[u8; 32]) -> Result<Answer, Failure> {
+    let p = env.provider;
+    let mut seed = env.random::<32>()?;
+    let secret = p.x25519_secret(&seed);
+    seed.zeroize();
+    let ss_x = p.x25519_dh(&secret, e_i).map_err(|_| Failure::InvalidPeerKey)?;
+    let mut m = env.random::<32>()?;
+    let encapsulated = p.kem_encapsulate(ek, &m);
+    m.zeroize();
+    let (ct, ss_k) = encapsulated?;
+    Ok(Answer {
+        e: p.x25519_public(&secret),
+        ct: p.kem_ciphertext_bytes(&ct),
+        ss_k,
+        ss_x,
+    })
+}
+
 fn hello_fields<'a>(h: &'a ResumeHello<'a>) -> HelloFields<'a> {
     HelloFields {
         version: h.version,
@@ -604,6 +622,7 @@ fn hello_fields<'a>(h: &'a ResumeHello<'a>) -> HelloFields<'a> {
         aead: h.aead,
         tid: &h.tid,
         e: &h.e,
+        ek: h.ek,
         credit: &h.credit,
     }
 }

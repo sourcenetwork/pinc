@@ -161,7 +161,7 @@ mod tests {
     }
 
     /// An address the ledger has heard too little from to be answered. No endpoint state reaches this through
-    /// `handle_datagram` (a first message is at least 93 bytes and the reject's datagram, with its overhead, is under
+    /// `handle_datagram` (a first message is at least 464 bytes and the reject's datagram, with its overhead, is under
     /// three times that), so the ledger's bound is exercised here directly.
     #[test]
     fn a_reject_the_ledger_will_not_pay_for_is_counted_refused_and_never_sent() {

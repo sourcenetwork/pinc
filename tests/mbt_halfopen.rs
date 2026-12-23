@@ -16,9 +16,10 @@
 //!
 //! The model's numbers stand for the code's as `MbtHalfOpen.tla` says: model time `t` is `origin + t * step` with
 //! `step = HALF_OPEN_LIFE / LIFE`, and a model length is the real floor of the type (`FULL_INITIAL_MIN`,
-//! `SHORT_INITIAL_MIN`, `RESUME_HELLO_MIN`, 40 for a type with no floor) plus the model's length minus the model's floor. The cap, the
-//! lifetime and the size of the slot table (300, so the cap and not the table refuses) are the code's. The origin is
-//! `2 * HALF_OPEN_LIFE` or an odd millisecond past `5 * HALF_OPEN_LIFE`, by case.
+//! `SHORT_INITIAL_MIN`, `FULL_INITIAL_MIN` again for a Hello, 40 for a type with no floor) plus the model's length minus
+//! the model's floor. Every flight is the first part of a longer message, so a Hello has no binder to check yet. The
+//! cap, the lifetime and the size of the slot table (300, so the cap and not the table refuses) are the code's. The
+//! origin is `2 * HALF_OPEN_LIFE` or an odd millisecond past `5 * HALF_OPEN_LIFE`, by case.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -33,7 +34,7 @@ use std::rc::Rc;
 
 use pinc_core::{Endpoint, EndpointConfig, HALF_OPEN_LIFE, MAX_HALF_OPEN, Slot, TraceEvent};
 use pinc_crypto::{Drbg, IdentityAlg, Keypair, Software};
-use pinc_security::message::{FULL_INITIAL_MIN, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
+use pinc_security::message::{FULL_INITIAL_MIN, SHORT_INITIAL_MIN};
 use pinc_security::{ConnId, KeyHandle, LocalIdentity};
 use pinc_tests::{ALPN_A, Caps, Json, MS_NS, MbtCase, big_stack, mbt_cases};
 use pinc_transport::conn::{Held, Resources, Shared, Tables};
@@ -141,7 +142,7 @@ impl Map {
         let (real, model) = match kind {
             1 => (FULL_INITIAL_MIN, self.full),
             2 => (SHORT_INITIAL_MIN, self.short),
-            6 => (RESUME_HELLO_MIN, self.hello),
+            6 => (FULL_INITIAL_MIN, self.hello),
             _ => (40, 0),
         };
         real + len as usize - model as usize

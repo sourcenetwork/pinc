@@ -75,6 +75,7 @@ fn established(e: u64) -> Established {
         peer_credit: CreditRecord::NONE,
         local_credit: CreditRecord::NONE,
         remembered_credit: CreditRecord::NONE,
+        resume_until: u64::MAX,
         cid_secret: Secret::new([e; 32]),
     }
 }
@@ -220,6 +221,7 @@ fn run(file: &str, case: &MbtCase, init: &Json) -> usize {
             ("CallEarly", [e]) => p.set_early(early_keys(num(e))),
             ("CallEst", [e]) => p.set_established(established(num(e))),
             ("CallFail", [f]) => p.fail(failure(num(f))),
+            ("CallDiscard", []) => p.discard(),
             ("CallPoll", [t]) => {
                 let t = t.arr().unwrap();
                 let data: Vec<u8> = nums(&t[1]).iter().map(|b| *b as u8).collect();
@@ -370,7 +372,7 @@ fn order_without_model() {
         let mut r = Reference::default();
         for step in 0..2000 {
             let at = format!("seed {seed} call {step}");
-            match rng.next_u64() % 10 {
+            match rng.next_u64() % 11 {
                 0 => {
                     let n = 1 + (rng.next_u64() % 64) as usize;
                     // a value that is not 9, which the refused builds of the model write
@@ -423,6 +425,10 @@ fn order_without_model() {
                     let f = 1 + rng.next_u64() % 2;
                     p.fail(failure(f));
                     r.fail(f);
+                }
+                9 => {
+                    p.discard();
+                    r = Reference::default();
                 }
                 _ => {
                     let got = item(p.poll());

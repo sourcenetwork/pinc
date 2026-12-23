@@ -78,7 +78,7 @@ theorem iAuth_reply_e {kn : Term → Prop} {K C : Nat} {g : G} (h : ReachK kn K 
     have hdn : (g.rst ((g.ist i).peer, k)).ph = .resumed ∨ (g.rst ((g.ist i).peer, k)).ph = .done :=
       (h3.rc ((g.ist i).peer, k)).resFlag hv
     have hrd := (h3.rc ((g.ist i).peer, k)).res (by rcases hdn with e | e <;> simp [e, hv])
-    obtain ⟨p, e, -, hh2, hh3, -⟩ := hrd
+    obtain ⟨p, e, q, -, hh2, hh3, -⟩ := hrd
     have : (g.ist i).ath = (g.ist i).th2 := hsI.2.2.2.2.2.2.2.2.1
     rw [this, hsI.2.2.2.2.2.1, hh3, hh2] at hath
     cases hath

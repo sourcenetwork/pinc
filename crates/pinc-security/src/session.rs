@@ -127,6 +127,10 @@ pub struct Established {
     /// On a resumption: the issuer's credit record that the ticket remembered (what 0-RTT data may rely on);
     /// [`CreditRecord::NONE`] otherwise.
     pub remembered_credit: CreditRecord,
+    /// Until when this side lets the session be resumed, by its own clock: no ticket of the session, issued or
+    /// received, outlives it. One ticket lifetime after a full handshake; a resumed session inherits the expiry of the
+    /// ticket that opened it, so a chain of resumptions ends one lifetime after the full handshake it began with.
+    pub resume_until: u64,
     /// The secret both sides derive their connection ids from; the same on both sides and fresh for every session.
     pub cid_secret: Secret<32>,
 }

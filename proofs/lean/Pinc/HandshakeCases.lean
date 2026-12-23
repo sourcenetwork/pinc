@@ -17,12 +17,12 @@ def rrFall (st : IState) (n : Nat) : IState :=
 
 /-- The `IBeginFull` result of the fallback of an unanswered Hello. -/
 def lateFallB (n : Nat) (st : IState) : IRes :=
-  IBeginFull n { st with late := { on := true, x := st.x, thh := st.thh, binder := st.binder, ckpsk := st.ckpsk, rcr := st.rcr, ad := st.ad } } (atom 1 st.x.n st.x.k) st.dc st.short st.thh
+  IBeginFull n { st with late := { on := true, x := st.x, thh := st.thh, binder := st.binder, ckpsk := st.ckpsk, rcr := st.rcr, ad := st.ad } } (atom 1 st.x.n st.x.k) st.dc false st.thh
 
 /-- The state of the fallback of an unanswered Hello: a full Initial under the same destination id, the Hello kept as
 the late context. -/
 def lateFall (st : IState) (n : Nat) : IState :=
-  { (lateFallB n st).st with mode := .fallback, fell := true }
+  { (lateFallB n st).st with short := st.short, mode := .fallback, fell := true }
 
 theorem IHandle_cases (st : IState) (n : Nat) (m : Msg) :
     ((IHandle st n m).st = st ∧ (IHandle st n m).out = [])
@@ -92,7 +92,7 @@ theorem IRetransmit_cases (n : Nat) (st : IState) :
       ((IRetransmit n st).out = [] ∨ (IRetransmit n st).out = [IInitMsg n st false] ∨
         (st.ph = .done ∧ st.fin ≠ {} ∧ (IRetransmit n st).out = [st.fin]))) := by
   unfold IRetransmit
-  by_cases h1 : st.ph = .reply ∧ st.short = true
+  by_cases h1 : st.ph = .reply ∧ st.short = true ∧ st.late.on = false
   · left; simp [h1, Ok]
   · by_cases h2 : st.ph = .resume
     · by_cases h3 : st.sends + 1 ≥ 3
@@ -100,8 +100,8 @@ theorem IRetransmit_cases (n : Nat) (st : IState) :
       · right; left; simp [h1, h2, h3, Ok]; omega
     · right; right; right
       by_cases h4 : st.ph = .reply
-      · have hs : st.short ≠ true := fun e => h1 ⟨h4, e⟩
-        simp [h1, h2, h4, hs, Ok]
+      · rw [if_neg h1, if_neg h2, if_pos h4]
+        exact ⟨rfl, .inr (.inl rfl)⟩
       · by_cases h5 : st.ph = .done ∧ st.fin ≠ {}
         · simp [h1, h2, h4, h5, Ok]
         · simp [h1, h2, h4, h5, Ok]

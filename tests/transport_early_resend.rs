@@ -108,14 +108,20 @@ fn the_early_data_of_a_dial_nobody_answers_goes_again_once() {
         net.a.conn.finish(id).unwrap();
         let t0 = net.now;
         net.run(t0 + 6 * SEC, |_| false);
-        // The Hello with the request, the same again at the first resend, then the full handshake without early data:
-        // every later datagram is shorter than the request alone would make it, or is the full first flight.
+        // The Hello in two datagrams, the second with the request, the same again at the first resend, then the full
+        // handshake without early data: every later datagram is shorter than the request alone would make it, or is the
+        // first part of the full Initial.
         let sent: Vec<(u64, usize)> = net.a.tx_log.iter().map(|(t, len, _)| (*t - t0, *len)).collect();
-        let with_request = sent[0].1;
-        assert!(with_request > request.len(), "{sent:?}");
-        assert_eq!(sent[1], (FIRST_RESEND, with_request), "{sent:?}");
+        let (first, with_request) = (sent[0].1, sent[1].1);
+        assert!(first > with_request && with_request > request.len(), "{sent:?}");
+        assert_eq!(sent[1].0, 0, "{sent:?}");
+        assert_eq!(
+            sent[2..4],
+            [(FIRST_RESEND, first), (FIRST_RESEND, with_request)],
+            "{sent:?}"
+        );
         let again = sent.iter().filter(|(_, len)| *len == with_request).count();
         assert_eq!(again, 2, "the request left {again} times: {sent:?}");
-        assert!(sent.len() > 2 && sent[2].0 > FIRST_RESEND, "{sent:?}");
+        assert!(sent.len() > 4 && sent[4].0 > FIRST_RESEND, "{sent:?}");
     });
 }

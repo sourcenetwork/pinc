@@ -63,12 +63,14 @@ pub enum Msg {
         aead: u8,
         tid: [u8; 16],
         e: [u8; 32],
+        ek: Vec<u8>,
         binder: [u8; 32],
         cr: [u8; 6],
     },
     RReply {
         scid: Vec<u8>,
         e: [u8; 32],
+        ct: Vec<u8>,
         tickets: Vec<([u8; 16], [u8; 4])>,
         cr: [u8; 6],
         confirm: [u8; 32],
@@ -184,21 +186,24 @@ pub fn json(m: &Msg) -> String {
             aead,
             tid,
             e,
+            ek,
             binder,
             cr,
         } => format!(
-            r#"{{"k":"hello","ver":{ver},"dcid":{},"scid":{},"alpn":{},"aead":{aead},"tid":{},"e":{},"binder":{},"cr":{}}}"#,
+            r#"{{"k":"hello","ver":{ver},"dcid":{},"scid":{},"alpn":{},"aead":{aead},"tid":{},"e":{},"ek":{},"binder":{},"cr":{}}}"#,
             bytes(dcid),
             bytes(scid),
             bytes(alpn),
             bytes(tid),
             bytes(e),
+            bytes(ek),
             bytes(binder),
             bytes(cr)
         ),
         Msg::RReply {
             scid,
             e,
+            ct,
             tickets,
             cr,
             confirm,
@@ -209,9 +214,10 @@ pub fn json(m: &Msg) -> String {
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
-                r#"{{"k":"rreply","scid":{},"e":{},"tickets":[{t}],"cr":{},"confirm":{}}}"#,
+                r#"{{"k":"rreply","scid":{},"e":{},"ct":{},"tickets":[{t}],"cr":{},"confirm":{}}}"#,
                 bytes(scid),
                 bytes(e),
+                bytes(ct),
                 bytes(cr),
                 bytes(confirm)
             )
@@ -283,6 +289,7 @@ pub fn write(m: &Msg, w: &mut Writer<'_>) -> Result<(), WireError> {
             aead,
             tid,
             e,
+            ek,
             binder,
             cr,
         } => ResumeHello {
@@ -293,6 +300,7 @@ pub fn write(m: &Msg, w: &mut Writer<'_>) -> Result<(), WireError> {
             aead: aead_from_tag(*aead).unwrap(),
             tid: *tid,
             e: *e,
+            ek: <&[u8; KEM_ENCAPS_KEY_LEN]>::try_from(ek.as_slice()).unwrap(),
             binder: *binder,
             credit: CreditRecord::decode(cr),
         }
@@ -300,6 +308,7 @@ pub fn write(m: &Msg, w: &mut Writer<'_>) -> Result<(), WireError> {
         Msg::RReply {
             scid,
             e,
+            ct,
             tickets,
             cr,
             confirm,
@@ -314,6 +323,7 @@ pub fn write(m: &Msg, w: &mut Writer<'_>) -> Result<(), WireError> {
             ResumeReply {
                 scid: ConnId::new(scid).unwrap(),
                 e: *e,
+                ct: <&[u8; KEM_CIPHERTEXT_LEN]>::try_from(ct.as_slice()).unwrap(),
                 tickets: batch,
                 credit: CreditRecord::decode(cr),
                 confirm: *confirm,
@@ -378,6 +388,7 @@ pub fn parse(kind: Kind, b: &[u8]) -> Result<Msg, WireError> {
                 aead: aead_tag(h.aead),
                 tid: h.tid,
                 e: h.e,
+                ek: h.ek.to_vec(),
                 binder: h.binder,
                 cr: h.credit.encode(),
             }
@@ -387,6 +398,7 @@ pub fn parse(kind: Kind, b: &[u8]) -> Result<Msg, WireError> {
             Msg::RReply {
                 scid: r.scid.as_bytes().to_vec(),
                 e: r.e,
+                ct: r.ct.to_vec(),
                 tickets: r
                     .tickets
                     .entries()
@@ -481,10 +493,25 @@ pub fn pieces(m: &Msg) -> Vec<usize> {
         Msg::Reply { scid, sealed, .. } => vec![1, 1, scid.len(), 1, 32, 1088, 2, sealed.len()],
         Msg::Finish { sealed } => vec![1, 2, sealed.len()],
         Msg::Hello { dcid, scid, alpn, .. } => {
-            vec![1, 1, 1, dcid.len(), 1, scid.len(), 1, alpn.len(), 1, 16, 32, 32, 6]
+            vec![
+                1,
+                1,
+                1,
+                dcid.len(),
+                1,
+                scid.len(),
+                1,
+                alpn.len(),
+                1,
+                16,
+                32,
+                1184,
+                32,
+                6,
+            ]
         }
         Msg::RReply { scid, tickets, .. } => {
-            let mut v = vec![1, 1, scid.len(), 32, 1];
+            let mut v = vec![1, 1, scid.len(), 32, 1088, 1];
             for _ in tickets {
                 v.extend([16, 4]);
             }
@@ -699,6 +726,7 @@ pub fn deterministic() -> Vec<Msg> {
                         aead,
                         tid: p16,
                         e: e32,
+                        ek: ek.clone(),
                         binder: arr::<32>(&h32),
                         cr: CR_A,
                     });
@@ -713,6 +741,7 @@ pub fn deterministic() -> Vec<Msg> {
             v.push(Msg::RReply {
                 scid: scid.clone(),
                 e: e32,
+                ct: ct.clone(),
                 tickets,
                 cr: CR_A,
                 confirm: arr::<32>(&h32),
@@ -821,6 +850,7 @@ pub fn random_messages(rng: &mut SplitMix64) -> Vec<Msg> {
         let aead = (1 + rng.next_u64() % 2) as u8;
         let tid = random_array(rng);
         let e = random_array(rng);
+        let ek = random_bytes(rng, 1184);
         let binder = random_array(rng);
         let cr = random_credit(rng);
         v.push(Msg::Hello {
@@ -831,6 +861,7 @@ pub fn random_messages(rng: &mut SplitMix64) -> Vec<Msg> {
             aead,
             tid,
             e,
+            ek,
             binder,
             cr,
         });
@@ -847,11 +878,13 @@ pub fn random_messages(rng: &mut SplitMix64) -> Vec<Msg> {
             })
             .collect();
         let e = random_array(rng);
+        let ct = random_bytes(rng, 1088);
         let cr = random_credit(rng);
         let confirm = random_array(rng);
         v.push(Msg::RReply {
             scid,
             e,
+            ct,
             tickets,
             cr,
             confirm,
@@ -914,6 +947,7 @@ pub fn out_of_range() -> Vec<(Msg, Expect)> {
                 aead: 1,
                 tid: p16,
                 e: e32,
+                ek: pat(1184, 19),
                 binder: h32,
                 cr: CR_A,
             },

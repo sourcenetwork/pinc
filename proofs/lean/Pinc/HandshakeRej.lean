@@ -308,7 +308,7 @@ theorem InvD_ikey (s : Nat × Nat) (st : IState) (kind : KRes) (h : InvD s st) :
   · rw [c]; exact h
   · rw [c]; exact ⟨by simp, h.2⟩
   · rw [c]; exact ⟨by simp [ikSignSt], h.2⟩
-  · rw [c]; exact ⟨by simp [ikDoneSt], h.2⟩
+  · rw [c]; exact ⟨by simp [ikDoneSt], by simp [ikDoneSt, NoLate]⟩
   · rw [c]; exact ⟨by simp [ikBackSt], h.2⟩
 
 theorem InvD_iretrans (s : Nat × Nat) (st : IState) (h : InvD s st) : InvD s (IRetransmit s.1 st).st := by
@@ -372,7 +372,7 @@ theorem resendWithinBudget (st : RState) (n k : Nat) (sto : Store) (m : Msg) (cs
     rw [e] at ho ⊢
     unfold RRepeat at ho ⊢
     dsimp only at ho ⊢
-    by_cases hc : st.thh ≠ thH m.ver m.al m.dc m.sc m.ad m.tid m.e m.cr ∨ st.spent + m.len > RB
+    by_cases hc : st.thh ≠ thH m.ver m.al m.dc m.sc m.ad m.tid m.e m.pk m.cr ∨ st.spent + m.len > RB
     · exfalso; rw [if_pos hc] at ho; simp at ho
     · rw [if_neg hc]
       left

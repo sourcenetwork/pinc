@@ -24,10 +24,10 @@
 (*  - the Initial list [label, version, alpn, dcid, scid, credit, offer, e, *)
 (*    prekey hash] determines each of its arguments separately, and so do  *)
 (*    the resume Hello list [label, version, alpn, dcid, scid, aead, tid, e,*)
-(*    credit], the full-handshake list (the Initial list followed by the    *)
+(*    ek, credit], the full-handshake list (the Initial list followed by the    *)
 (*    reply, the responder identity, credit and signature, the initiator    *)
 (*    identity and signature) and the resumption list (the Hello list       *)
-(*    followed by binder, scid, e, credit, tickets): the number of distinct *)
+(*    followed by binder, scid, e, ct, credit, tickets): the count of distinct*)
 (*    encodings equals the number of argument tuples; every argument that   *)
 (*    is a variable-length field ranges over lengths 0 to 2, so a split of  *)
 (*    bytes between two neighbouring fields is exercised;                   *)
@@ -67,19 +67,20 @@ Cred1 == {<<0, 0>>}
 (* initial_transcript *)
 InitialL(v, al, dc, sc, cr, of, e, h) == <<HsLabel, <<v>>, al, dc, sc, cr, <<of>>, e, h>>
 (* hello_transcript *)
-HelloL(v, al, dc, sc, ae, ti, e, cr) == <<ResumeLabel, <<v>>, al, dc, sc, <<ae>>, ti, e, cr>>
+HelloL(v, al, dc, sc, ae, ti, e, ek, cr) == <<ResumeLabel, <<v>>, al, dc, sc, <<ae>>, ti, e, ek, cr>>
 (* the rest of a full handshake *)
 ReplyL(sc, ae, e, ct, ra, rk, rc, rs, ia, ik, is) == <<sc, <<ae>>, e, ct, <<ra>>, rk, rc, rs, <<ia>>, ik, is>>
 (* absorb_resume_reply and the tickets *)
-ResumeL(bi, sc, e, cr, tk) == <<bi, sc, e, cr, tk>>
+ResumeL(bi, sc, e, ct, cr, tk) == <<bi, sc, e, ct, cr, tk>>
 
 InitialImage == {Encode(InitialL(v, al, dc, sc, cr, of, e, h)) :
                     v \in Byte, al \in Var, dc \in Var, sc \in Var, cr \in Cred, of \in Byte, e \in Var, h \in Var}
 InitialCount == 2 * 4 * 4 * 4 * 2 * 2 * 4 * 4
 
-HelloImage == {Encode(HelloL(v, al, dc, sc, ae, ti, e, cr)) :
-                  v \in Byte, al \in Var, dc \in Var, sc \in Var, ae \in Byte, ti \in Var, e \in Var, cr \in Cred}
-HelloCount == 2 * 4 * 4 * 4 * 2 * 4 * 4 * 2
+HelloImage == {Encode(HelloL(v, al, dc, sc, ae, ti, e, ek, cr)) :
+                  v \in Byte, al \in Var, dc \in Var, sc \in Var, ae \in Byte, ti \in Var, e \in Var, ek \in Var2,
+                  cr \in Cred}
+HelloCount == 2 * 4 * 4 * 4 * 2 * 4 * 4 * 2 * 2
 
 FullImage == {Encode(InitialL(v, al, <<>>, <<0>>, <<0, 0>>, 0, <<1>>, h) \o ReplyL(s2, ae, e2, ct, ra, rk, rc, rs, ia, ik, is)) :
                  v \in Byte, al \in Var2, h \in Var2,
@@ -87,10 +88,10 @@ FullImage == {Encode(InitialL(v, al, <<>>, <<0>>, <<0, 0>>, 0, <<1>>, h) \o Repl
                  rs \in Var2, ia \in Byte, ik \in Var2, is \in Var2}
 FullCount == 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2
 
-ResumeImage == {Encode(HelloL(v, al, <<0>>, <<>>, ae, ti, <<1>>, <<0, 0>>) \o ResumeL(bi, s2, e2, cr2, tk)) :
-                   v \in Byte, al \in Var2, ae \in Byte, ti \in Var2,
-                   bi \in Var2, s2 \in Var2, e2 \in Var2, cr2 \in Cred, tk \in Var2}
-ResumeCount == 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2
+ResumeImage == {Encode(HelloL(v, al, <<0>>, <<>>, ae, ti, <<1>>, ek, <<0, 0>>) \o ResumeL(bi, s2, e2, ct, cr2, tk)) :
+                   v \in Byte, al \in Var2, ae \in Byte, ti \in Var2, ek \in Var2,
+                   bi \in Var2, s2 \in Var2, e2 \in Var2, ct \in Var2, cr2 \in Cred, tk \in Var2}
+ResumeCount == 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2 * 2
 
 IdCredImage == {Encode(<<<<a>>, k, c>>) : a \in Byte, k \in Var, c \in Cred}
 TicketCtxImage == {Encode(<<t, c>>) : t \in Var, c \in Cred}

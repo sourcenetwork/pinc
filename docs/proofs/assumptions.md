@@ -12,10 +12,10 @@ The only things taken on trust are the dependencies, not this repository's code:
   handshake need neither: they rest on the signatures (those of a resumption rest on the ticket's pre-shared key, so
   on one of the two). A broken key agreement is symbolic here (the attacker learns every shared
   secret of that primitive, the other stays perfect); nothing is claimed about a partial computational break or about
-  the combiner `extract(ck0, ss_K || ss_X)` as a computational object. A resumed session and the key roll run X25519
-  only: with it broken, a resumed session is as secret as its ticket's pre-shared key (`ResumedAsPsk`,
-  `HandshakeHybrid.resumed_init_as_psk`) and a roll gives no post-compromise security (`KeyRoll_xbroken`,
-  `KeyRoll.xbroken_no_post_compromise`).
+  the combiner `extract(ck0, ss_K || ss_X)` as a computational object. A resumption runs both exchanges as well, so a
+  stolen ticket does not give its keys away with either one broken (`Handshake_pskleak_xbroken`, `_kbroken`,
+  `HandshakeHybrid.resumed_secret_stolen`). The key roll runs X25519 only: with it broken a roll gives no
+  post-compromise security (`KeyRoll_xbroken`, `KeyRoll.xbroken_no_post_compromise`).
 - The reconcile fingerprint: two different multisets of items do not share a group sum (the discrete logarithm in
   the Ristretto group, with BLAKE3 as the map from an item to a point), and two different sums or counts do not
   share a fingerprint (BLAKE3 collision resistance over the whole 32 bytes). In Lean this is the one hypothesis

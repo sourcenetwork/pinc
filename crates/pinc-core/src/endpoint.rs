@@ -33,8 +33,9 @@
 //!   table never fills; a lookup checks each entry against the session's path, so an entry whose path the table of
 //!   address pairs evicted since is not an answer.
 //! - **Amplification ledger.** Every outgoing datagram passes the [`Ledger`].
-//! - **Half-open cap.** A first Initial creates state only in a datagram of at least 1200 bytes (464 for a short
-//!   one), and only while fewer than 256 sessions are unauthenticated; a resumption Hello is exempt from the count.
+//! - **Half-open cap.** A first Initial or resumption Hello creates state only in a datagram of at least 1200 bytes
+//!   (464 for a short Initial), and only while fewer than 256 sessions are unauthenticated; a Hello that is whole in
+//!   its first datagram and whose ticket opens is exempt from the count.
 //!   An unauthenticated session lives as long as an unestablished handshake: 30 s, 60 s on a thin node.
 //! - **Reordered first flights.** A later part of a first message that arrives before its start is held: at most 4
 //!   datagrams of at most 1500 bytes for the whole endpoint, for at most 1 s, the oldest given up first, and handed
@@ -95,7 +96,8 @@ pub struct EndpointConfig {
     pub seed: u64,
     /// Tickets issued per full handshake (at most 4; 0 turns resumption off).
     pub tickets_per_session: u8,
-    /// How long an issued ticket lives, in seconds.
+    /// How long after a full handshake two nodes may keep resuming, in seconds: no ticket this node keeps or issues
+    /// outlives it, so a redial after that is a full handshake.
     pub ticket_lifetime_s: u32,
     /// How long a quiet-parent dial waits for the probed session's answer before it makes its own handshake
     /// (`QUIET_PROBE`), in nanoseconds. 0, the default: two of the probed session's probe timeouts, the bound

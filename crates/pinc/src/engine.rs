@@ -144,6 +144,8 @@ pub(crate) struct CoreConfig<S, A> {
     pub recv_buffer: usize,
     /// Whether resumed sessions send and accept 0-RTT data.
     pub early_data: bool,
+    /// The tickets that resume its sessions.
+    pub resumption: crate::start::Resumption,
     /// The local addresses datagrams are sent from and received on.
     pub locals: Vec<SocketAddr>,
     /// The relays, in the order the node numbers them.

@@ -496,6 +496,36 @@ theorem expiryOf_ge (now life : Nat) (h : now ≤ u64Max) : now ≤ expiryOf now
 theorem expiryOf_exact (now life : Nat) (h : now + life * nsPerS ≤ u64Max) : expiryOf now life = now + life * nsPerS := by
   unfold expiryOf; omega
 
+/-- `u32::MAX`, the longest lifetime a ticket can carry. -/
+def u32Max : Nat := 2 ^ 32 - 1
+
+/-- The whole seconds from `now` to `until`, the instant up to which a session may be resumed (`resume_until`): the
+lifetime a ticket issued now carries. -/
+def lifeLeft (now untl : Nat) : Nat := min ((untl - now) / nsPerS) u32Max
+
+/-- The expiry a client gives a ticket that says it lives `life` seconds, of a session it may resume up to `untl`:
+never past `untl`, whatever the peer said (`accept_batch`). -/
+def clientExpiry (now life untl : Nat) : Nat := min (expiryOf now life) untl
+
+/-- However long a peer says a ticket lives, this side drops it when the session it came with stops being resumable. -/
+theorem clientExpiry_le (now life untl : Nat) : clientExpiry now life untl ≤ untl := by
+  unfold clientExpiry; omega
+
+/-- The lifetime a ticket carries never reaches past the instant it was cut from: a client that counts it from the same
+instant keeps the ticket no longer than the store that issued it. -/
+theorem lifeLeft_floor (now untl : Nat) (h : now ≤ untl) : expiryOf now (lifeLeft now untl) ≤ untl := by
+  have hd := Nat.div_mul_le_self (untl - now) nsPerS
+  have hm : lifeLeft now untl * nsPerS ≤ (untl - now) / nsPerS * nsPerS :=
+    Nat.mul_le_mul_right _ (Nat.min_le_left _ _)
+  unfold expiryOf; omega
+
+/-- What the ticket says is under a second short of what is left (while that fits a `u32` of seconds). -/
+theorem lifeLeft_tight (now untl : Nat) (h : now ≤ untl) (hf : (untl - now) / nsPerS ≤ u32Max) :
+    untl < now + (lifeLeft now untl + 1) * nsPerS := by
+  have hl : lifeLeft now untl = (untl - now) / nsPerS := Nat.min_eq_left hf
+  have := Nat.lt_div_mul_add (a := untl - now) (b := nsPerS) (by simp [nsPerS])
+  rw [hl, Nat.add_mul]; omega
+
 /-- A store: the `N` slots and the clock that stamps insertions. -/
 structure Store where
   slots : Slots
@@ -536,6 +566,20 @@ def issueLoop (mk : List Nat → Tk) (now : Nat) (draw : Nat → Option (List Na
 def issueBatch (st : Store) (mk : List Nat → Tk) (now : Nat) (draw : Nat → Option (List Nat)) (count : Nat) :
     Store × Except Fail (List (List Nat)) :=
   issueLoop mk now draw (min count maxBatch) st 0
+
+/-- `ServerTickets::issue_batch` for a session that may be resumed up to `untl`: with less than a second of that left
+there is no ticket to give and nothing is drawn or stored; else every ticket expires at `untl`. -/
+def issueSession (st : Store) (mk : Nat → List Nat → Tk) (now untl : Nat) (draw : Nat → Option (List Nat))
+    (count : Nat) : Store × Except Fail (List (List Nat)) :=
+  if lifeLeft now untl = 0 then (st, .ok []) else issueBatch st (mk untl) now draw count
+
+/-- In the last second of a session no ticket is issued: the store and the generator stay as they were. -/
+theorem issue_too_late (st : Store) (mk : Nat → List Nat → Tk) (now untl : Nat) (draw : Nat → Option (List Nat))
+    (count : Nat) (h : untl < now + nsPerS) : issueSession st mk now untl draw count = (st, .ok []) := by
+  have hp : 0 < nsPerS := by simp [nsPerS]
+  have h0 : (untl - now) / nsPerS = 0 := Nat.div_eq_of_lt (by omega)
+  unfold issueSession lifeLeft
+  rw [h0]; simp
 
 /-- Setting a slot: what an index holds afterwards. -/
 theorem set_get_cases {α : Type} {l : List α} {j k : Nat} {x y : α} (h : (l.set j x)[k]? = some y) :
@@ -877,3 +921,7 @@ end Pinc.Tickets
 #audit_axioms Pinc.Tickets.issue_zero_empty
 #audit_axioms Pinc.Tickets.issue_all_collide
 #audit_axioms Pinc.Tickets.issue_refuse
+#audit_axioms Pinc.Tickets.clientExpiry_le
+#audit_axioms Pinc.Tickets.lifeLeft_floor
+#audit_axioms Pinc.Tickets.lifeLeft_tight
+#audit_axioms Pinc.Tickets.issue_too_late

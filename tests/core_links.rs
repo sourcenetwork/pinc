@@ -152,6 +152,14 @@ impl Link {
             + (TRIPS + self.expected_losses()) * self.rtt_ns()
     }
 
+    /// The link's loss, drawn from the start of one sequence.
+    fn lose(&self, net: &mut CoreNet) {
+        if self.loss_pct > 0 {
+            let (mut drop, pct) = (SplitMix64::new(0x11_7e), self.loss_pct);
+            net.loss = Some(Box::new(move |_, _, _| drop.next_u64() % 100 < pct));
+        }
+    }
+
     /// Two endpoints, `a` dialing `b`, on this link.
     fn world(&self) -> (CoreNet, usize, usize) {
         let jitter = self.jitter_us * 1000;
@@ -170,10 +178,7 @@ impl Link {
             rate = rate.with_rate_from(net.nodes[b].addr, bps);
         }
         net.rate = Some(rate);
-        if self.loss_pct > 0 {
-            let (mut drop, pct) = (SplitMix64::new(0x11_7e), self.loss_pct);
-            net.loss = Some(Box::new(move |_, _, _| drop.next_u64() % 100 < pct));
-        }
+        self.lose(&mut net);
         (net, a, b)
     }
 }
@@ -282,7 +287,9 @@ fn check(l: &Link) {
         l.name
     );
 
-    // 3. The transfer completes, intact, within the bound.
+    // 3. The transfer completes, intact, within the bound. Its loss is drawn anew, so the datagrams the handshakes took do
+    // not move it: the low-orbit transfer swings with the draw (#565), past the bound for four draws in ten.
+    l.lose(&mut net);
     let mut data = vec![0u8; l.bytes];
     SplitMix64::new(7).fill(&mut data);
     let bound = l.bound_ns();

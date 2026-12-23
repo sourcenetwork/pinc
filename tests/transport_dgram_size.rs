@@ -22,12 +22,12 @@ fn behind_handshake(d: &[u8]) -> Option<&[u8]> {
     (h.ty == LongType::Handshake).then(|| &d[at + h.body_len..])
 }
 
-/// Every datagram of a resumed dial, each side sending its first flight whole and probing no larger size: the client
-/// writes a request of `len` bytes before the dial, so its early data waits behind the Hello, and the responder answers
-/// with `len` bytes as soon as the request is whole. `(sent by the client, datagram)`.
-fn resumed_exchange(len: usize) -> Vec<(bool, Vec<u8>)> {
+/// Every datagram of a resumed dial, each side sending its first flight whole when `whole` is set and probing no larger
+/// size: the client writes a request of `len` bytes before the dial, so its early data waits behind the Hello, and the
+/// responder answers with `len` bytes as soon as the request is whole. `(sent by the client, datagram)`.
+fn resumed_exchange(len: usize, whole: bool) -> Vec<(bool, Vec<u8>)> {
     let mut w = World::early(IdentityAlg::Ed25519);
-    w.cfg.flight_split = true;
+    w.cfg.flight_split = whole;
     w.cfg.probe_mtu = false;
     let mut tickets = first_session(&mut w);
     let ticket = tickets.take(&w.rp.id.node_id(), ALPN, T0).unwrap();
@@ -58,14 +58,27 @@ fn resumed_exchange(len: usize) -> Vec<(bool, Vec<u8>)> {
 #[test]
 fn nothing_rides_behind_a_whole_flight_past_the_path_datagram_size() {
     big_stack(|| {
-        let sent = resumed_exchange(4000);
         let path = usize::from(MIN_MTU);
-        // The early data did ride behind the Hello: the case is exercised.
-        let coalesced = sent
-            .iter()
-            .filter(|(is_a, d)| *is_a && behind_handshake(d).is_some_and(|t| t.iter().any(|b| *b != 0)))
-            .count();
-        assert_ne!(coalesced, 0, "no early data behind the Hello");
+        // Data behind a handshake packet of the client.
+        let behind = |sent: &[(bool, Vec<u8>)]| {
+            sent.iter()
+                .filter(|(is_a, d)| *is_a && behind_handshake(d).is_some_and(|t| t.iter().any(|b| *b != 0)))
+                .count()
+        };
+        // Cut in two, the Hello leaves room in its second datagram, and the early data takes it.
+        let cut = resumed_exchange(4000, false);
+        assert_ne!(behind(&cut), 0, "no early data behind the Hello");
+        assert!(
+            cut.iter().all(|(_, d)| d.len() <= path),
+            "a datagram past the path's size"
+        );
+        // Whole, it is past the path's size by itself, and the early data that waited leaves in datagrams of its own.
+        let sent = resumed_exchange(4000, true);
+        assert!(sent[0].0 && sent[0].1.len() > path, "the Hello did not leave whole");
+        assert!(
+            sent[1].0 && behind_handshake(&sent[1].1).is_none(),
+            "no early data right after it"
+        );
         for (is_a, d) in &sent {
             if d.len() <= path {
                 continue;

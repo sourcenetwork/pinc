@@ -34,7 +34,7 @@
 (*                                                                         *)
 (* The loss timers are real steps: the initiator's retransmit (the short   *)
 (* Initial carries the full prekey on sends 3, 6, 9; an unanswered Hello   *)
-(* gives way to an Initial under the same destination id on its third     *)
+(* gives way to a full Initial under the same destination id on its third *)
 (* send), the responder's retransmit while it waits for the Finish, and    *)
 (* shed on both sides. Ticket expiry (Expire, ExpireC), the client store's *)
 (* export and restore and its restart are steps too.                       *)
@@ -45,11 +45,15 @@
 (* broken every property holds (Handshake_xbroken, _kbroken and the store  *)
 (* configs): secrecy rests on the other half, agreement and authentication *)
 (* on the signatures, which stay ideal. With both broken Secrecy fails     *)
-(* (Handshake_bothbroken). A resumed session runs no ML-KEM: its chain key *)
-(* is the ticket's key and one X25519 secret (ResumedAsPsk); a stolen      *)
-(* ticket alone does not reveal the keys of a resumption an honest peer    *)
-(* answered (Handshake_pskleak), with X25519 broken it does                *)
-(* (Handshake_pskleak_xbroken).                                            *)
+(* (Handshake_bothbroken). A resumed session runs both exchanges again:    *)
+(* its chain key is the ticket's key, a fresh ML-KEM secret and a fresh    *)
+(* X25519 secret, and whoever wants its keys needs all three               *)
+(* (ResumedHybrid). So a stolen ticket does not reveal the keys of a       *)
+(* resumption an honest peer answered (Handshake_pskleak), neither with    *)
+(* X25519 broken as well (Handshake_pskleak_xbroken, what a quantum        *)
+(* computer gives an attacker who recorded the traffic) nor with ML-KEM    *)
+(* broken (Handshake_pskleak_kbroken); with both broken it does            *)
+(* (Handshake_pskleak_bothbroken).                                         *)
 (*                                                                         *)
 (* Not modelled: the prekey cache's capacity (see PrekeyCache.tla), the    *)
 (* transport (padding, 1-RTT data), and a ticket store that survives a     *)
@@ -176,9 +180,9 @@ InitBad == {[AttInit EXCEPT !.ver = "bad"], [AttInit EXCEPT !.al = BadAlp], [Att
 InitSameIds(st) == {[AttInit EXCEPT !.dc = st.dc, !.sc = st.sc, !.len = l] : l \in {1, LS, LF}}
 
 HelloBase(t) ==
-    LET thh == ThH("ok", t.al, AttCid, AttCid, t.ad, t.tid, AttPub, AttCr)
+    LET thh == ThH("ok", t.al, AttCid, AttCid, t.ad, t.tid, AttPub, EKe(AttX), AttCr)
     IN M([ty |-> "Hello", ver |-> "ok", al |-> t.al, dc |-> AttCid, sc |-> AttCid, ad |-> t.ad, tid |-> t.tid, e |-> AttPub,
-          cr |-> AttCr, len |-> LH, binder |-> Binder(t.psk, thh)])
+          pk |-> EKe(AttX), cr |-> AttCr, len |-> LH, binder |-> Binder(t.psk, thh)])
 HelloForgeries(b) ==
     {b, [b EXCEPT !.ver = "bad"], [b EXCEPT !.al = BadAlp]}
 
@@ -191,7 +195,7 @@ ForgedToR(s) ==
        \cup (IF st.ph = "resumed" THEN InitSameIds(st) ELSE {})
        \cup (IF Forge THEN UNION {HelloForgeries(b) : b \in NetHello \cup {HelloBase(t) : t \in OwnTickets}} ELSE {})
        \cup {M([ty |-> "Hello", ver |-> "ok", al |-> Alp(1), dc |-> AttCid, sc |-> AttCid, ad |-> Ac(AttOf, A), tid |-> t,
-                e |-> AttPub, cr |-> AttCr, len |-> LH, binder |-> BadT]) : t \in TidPool \ {NIL}}
+                e |-> AttPub, pk |-> EKe(AttX), cr |-> AttCr, len |-> LH, binder |-> BadT]) : t \in TidPool \ {NIL}}
        \cup {M([ty |-> "Fin"])}
        \cup (IF st.ph = "finish" /\ Known(st.hsi)
              THEN {M([ty |-> "Fin", sealed |-> [k |-> st.hsi, ad |-> st.th3, id |-> x, sig |-> Sig(x, "initiator", Th4(st.th3, x)),
@@ -212,9 +216,10 @@ ReplyBlobsOK(st, n, m) == {b \in ReplyBlobs(st, n, m) : b = BadBlob \/ SigOK(st.
 
 (* a forged resumption reply against the Hello secrets x, thh, binder, ckpsk *)
 RReplyForgeries(x, thh, binder, ckpsk) ==
-    LET thr == ThR(thh, binder, AttCid, AttPub, AttCr)
-        cfk == CfkK(Ck2(Ck1R(ckpsk, Dh(x, AtomOf(AttPub))), thr), thr)
-        b == M([ty |-> "RReply", sc |-> AttCid, e |-> AttPub, tids |-> <<>>, cr |-> AttCr, len |-> LR])
+    LET ct == Ct(AttCoin, EKe(x))
+        thr == ThR(thh, binder, AttCid, AttPub, ct, AttCr)
+        cfk == CfkK(Ck2(Ck1R(ckpsk, Kem(AttCoin, EKe(x)), Dh(x, AtomOf(AttPub))), thr), thr)
+        b == M([ty |-> "RReply", sc |-> AttCid, e |-> AttPub, ct |-> ct, tids |-> <<>>, cr |-> AttCr, len |-> LR])
     IN {[b EXCEPT !.conf = BadT]}
        \cup (IF Known(cfk) THEN {[b EXCEPT !.conf = Conf(cfk, ThT(thr, <<>>))]} ELSE {})
 
@@ -413,22 +418,24 @@ Secrecy ==
     /\ \A i \in ISess : (ist[i].early # NIL /\ ist[i].peer \in H) => PrivateOK(ist[i].early)
     /\ \A r \in RSess : (rst[r].early # NIL /\ rst[r].peer \in H) => PrivateOK(rst[r].early)
 
-(* A resumed session runs no ML-KEM: the chain key of its keys is ck1r(the ticket's key, one X25519 secret), so its keys
-   are known exactly when the ticket's pre-shared key and that X25519 secret are; with X25519 broken (BX), exactly
-   when the pre-shared key is. The keys are <<"app" | "res" | "cids", ck2, ...>> with ck2 = <<"ck2", ck1, th>>. *)
+(* A resumed session is as hybrid as a full one: the chain key of its keys is ck1r(the ticket's key, a fresh ML-KEM
+   secret, a fresh X25519 secret), so its keys are known exactly when all three are. Only with both exchanges broken
+   (BX and BK) does the ticket's pre-shared key alone decide. The keys are <<"app" | "res" | "cids", ck2, ...>> with
+   ck2 = <<"ck2", ck1, th>>. *)
 Ck1Of(k) == k[2][2]
-AsPsk(keys, ckp) ==
-    \A k \in keys : /\ Ck1Of(k)[1] = "ck1r" /\ Ck1Of(k)[2] = ckp /\ Ck1Of(k)[3][1] = "dh"
-                    /\ (Known(k) <=> (Known(ckp) /\ Known(Ck1Of(k)[3])))
-                    /\ (BX => (Known(k) <=> Known(ckp)))
-ResumedAsPsk ==
-    /\ \A i \in ISess : (ist[i].est /\ ist[i].resumed) => AsPsk({ist[i].send, ist[i].recv, ist[i].res, ist[i].cid}, ist[i].ckpsk)
+AllThree(keys, ckp) ==
+    \A k \in keys : /\ Ck1Of(k)[1] = "ck1r" /\ Ck1Of(k)[2] = ckp /\ Ck1Of(k)[3][1] = "kem" /\ Ck1Of(k)[4][1] = "dh"
+                    /\ (Known(k) <=> (Known(ckp) /\ Known(Ck1Of(k)[3]) /\ Known(Ck1Of(k)[4])))
+                    /\ ((BX /\ BK) => (Known(k) <=> Known(ckp)))
+ResumedHybrid ==
+    /\ \A i \in ISess : (ist[i].est /\ ist[i].resumed) => AllThree({ist[i].send, ist[i].recv, ist[i].res, ist[i].cid}, ist[i].ckpsk)
     /\ \A r \in RSess : (rst[r].est /\ rst[r].resumed) =>
-           AsPsk({rst[r].send, rst[r].recv, rst[r].res, rst[r].cid}, CkPsk(rst[r].tpsk))
+           AllThree({rst[r].send, rst[r].recv, rst[r].res, rst[r].cid}, CkPsk(rst[r].tpsk))
 
 (* The keys of a resumption that an honest responder answered (both sides established with the same final transcript)
    are secret. The early keys are not claimed: they derive from the pre-shared key alone. With the ticket's pre-shared
-   key stolen (SeedLeak) this holds, by the X25519 exchange of the resumption; with X25519 broken as well it fails. *)
+   key stolen (SeedLeak) this holds, by the two exchanges of the resumption: one of them broken as well changes nothing,
+   both broken and it fails. *)
 ResumedSecret ==
     \A i \in ISess, r \in RSess :
         (ist[i].est /\ ist[i].resumed /\ rst[r].est /\ rst[r].resumed /\ ist[i].thf = rst[r].thf) =>

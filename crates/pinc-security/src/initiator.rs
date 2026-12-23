@@ -19,9 +19,13 @@
 //! a prekey decapsulation request, a signature request, and the Finish together with the established session.
 //! With a ticket the flow is: resume Hello (and the 0-RTT keys, when [`InitiatorParams::early_data`] is on), then the
 //! resume Reply and the established session; if the responder rejects the ticket the machine starts a full handshake by
-//! itself, and so it does when the Hello stays unanswered: the third send is an Initial under the same destination id,
-//! the short one for a responder known to cache the prekey while the host allows it, else the full one. The machine then
-//! still accepts a late resume Reply, which completes the resumed session and abandons the full handshake.
+//! itself, and so it does when the Hello stays unanswered: the third send is a full Initial under the same destination
+//! id, never the short one, which is too short for a responder that did take the Hello to send its Reply again for. The
+//! machine then still accepts a late resume Reply, which completes the resumed session and abandons the full handshake.
+//!
+//! A Hello carries an X25519 and an ML-KEM-768 public value, both made for it alone. The machine keeps only their seeds
+//! and makes the ML-KEM keys again to open the Reply; the prekey has no part in a resumption, so its loss reveals
+//! nothing of one.
 //!
 //! A prekey reject (the responder does not hold the prekey the short Initial named) is answered with the full Initial
 //! once, at once, unless one was sent for a reject less than [`Initiator::set_reject_gap`] ago; the resends go on as
@@ -52,11 +56,11 @@ use crate::message::{
 use crate::outbox::{Outbox, Pending};
 use crate::schedule::{
     AppSecrets, HelloFields, InitialFields, absorb_credit, absorb_identity, absorb_reply, absorb_resume_reply,
-    application_secrets, binder, chain, confirmation, early_secret, echo, handshake_keys, hello_transcript,
-    initial_transcript, open_handshake, psk_chain, seal_id_sig, signature_message,
+    application_secrets, binder, confirmation, early_secret, echo, handshake_keys, hello_transcript,
+    initial_transcript, mix_shared, open_handshake, psk_chain, seal_id_sig, signature_message,
 };
 use crate::session::{EarlyKeys, Env, Established, Output, Traffic};
-use crate::tickets::{Ticket, TicketBatch};
+use crate::tickets::{Ticket, TicketBatch, resume_until};
 
 /// The send on which an unanswered resume Hello gives way to a full handshake.
 pub const RESUME_TRIES: u32 = 3;
@@ -79,11 +83,14 @@ pub struct InitiatorParams<'a> {
     /// The prekey to use for this handshake (from [`crate::SoftPrekeys::acquire`] or the host's key store).
     pub prekey: &'a PrekeyInfo,
     /// Whether the responder is known to cache the prekey and the host judges a short Initial usable now, so it can
-    /// be tried first, also for the full handshake that follows a rejected or unanswered Hello. It also leaves short
+    /// be tried first, also for the full handshake that follows a rejected Hello. It also leaves short
     /// resends allowed until the host says otherwise ([`Initiator::set_short_until`]).
     pub peer_has_prekey: bool,
     /// A ticket for this peer and ALPN to resume with, if one is held.
     pub ticket: Option<Ticket>,
+    /// How long after a full handshake its session and the sessions resumed from it may be resumed, in seconds: no
+    /// ticket this side keeps or issues outlives that.
+    pub ticket_lifetime_s: u32,
     /// Whether a resumption hands out the keys of a 0-RTT flight. Off, the machine never derives them and the host has
     /// nothing to protect data with until the session is established. Data sent under them has the ticket's
     /// secrecy only, and whoever records the flight can deliver it later.
@@ -99,9 +106,7 @@ enum State {
     },
     /// Waiting for the resume Reply (or a resume reject).
     Resume {
-        ck_psk: Secret<32>,
-        aead: Aead,
-        binder: [u8; 32],
+        hello: SentHello,
         echo: [u8; 16],
     },
     /// Waiting for the host to decapsulate.
@@ -124,14 +129,24 @@ enum State {
     Failed,
 }
 
-/// A resumption the machine stopped waiting for but still accepts a reply to.
-struct Late {
+/// What the machine keeps of a resume Hello it sent, to take in the Reply.
+struct SentHello {
     ck_psk: Secret<32>,
     aead: Aead,
     binder: [u8; 32],
-    th: Transcript,
-    seed: Secret<32>,
+    /// The seed of the X25519 key.
+    x25519: Secret<32>,
+    /// The FIPS 203 seeds `d` and `z` of the ML-KEM-768 key.
+    kem: [Secret<32>; 2],
     remembered: CreditRecord,
+    /// When the ticket expires, and with it the right to resume from the session it opens.
+    resume_until: u64,
+}
+
+/// A resumption the machine stopped waiting for but still accepts a reply to.
+struct Late {
+    hello: SentHello,
+    th: Transcript,
 }
 
 /// The initiator side of the handshake.
@@ -144,7 +159,7 @@ pub struct Initiator {
     offer: AeadSet,
     credit: CreditRecord,
     peer_credit: CreditRecord,
-    remembered: CreditRecord,
+    ticket_lifetime_s: u32,
     early_data: bool,
     dcid: ConnId,
     seed: Secret<32>,
@@ -193,7 +208,7 @@ impl Initiator {
             offer: AeadSet::offer(env.provider.capabilities()),
             credit: params.credit,
             peer_credit: CreditRecord::NONE,
-            remembered: CreditRecord::NONE,
+            ticket_lifetime_s: params.ticket_lifetime_s,
             early_data: params.early_data,
             dcid: ConnId::default(),
             seed: Secret::new([0; 32]),
@@ -213,9 +228,10 @@ impl Initiator {
             inlen: 0,
             state: State::Failed,
         };
-        let usable = params
-            .ticket
-            .filter(|t| t.expiry >= env.now && t.peer == this.peer && t.alpn == this.alpn);
+        // A side with no ticket lifetime does not resume at all, with a ticket kept from an earlier setting included.
+        let usable = params.ticket.filter(|t| {
+            params.ticket_lifetime_s > 0 && t.expiry >= env.now && t.peer == this.peer && t.alpn == this.alpn
+        });
         if let Some(t) = usable {
             this.begin_resume(env, &t)?;
         } else {
@@ -301,16 +317,19 @@ impl Initiator {
     }
 
     /// Whether the first Initial of a full handshake is the short one: the responder is known to cache the prekey
-    /// and the host allows short Initials now. A full handshake that follows a ticket is started the same way.
+    /// and the host allows short Initials now. One that follows a rejected Hello is started the same way; one that follows
+    /// an unanswered Hello starts with the full Initial.
     fn short_first(&self, now: u64) -> bool {
         self.cached && self.short_ok(now)
     }
 
     /// The host's loss timer fired: queue the outstanding flight again. A resent Initial is the short one while the
     /// host allows it ([`Initiator::set_short_until`]), whichever form the first send had, except on the sends 3, 6, 9
-    /// and so on, which carry the full prekey. A resume Hello that reaches [`RESUME_TRIES`] sends is not sent
-    /// again: an Initial under the same destination id takes its place, and a late resume Reply still completes
-    /// the resumed session. Once the Finish has gone out it is queued again until [`Initiator::shed`].
+    /// and so on, which carry the full prekey, and except while a late resume Reply may still come: only the full one
+    /// is long enough to have a responder that resumed send that Reply again. A resume Hello that reaches
+    /// [`RESUME_TRIES`] sends is not sent again: an Initial under the same destination id takes its place, and a late
+    /// resume Reply still completes the resumed session. Once the Finish has gone out it is queued again until
+    /// [`Initiator::shed`].
     ///
     /// # Errors
     /// [`Failure::Randomness`] if the fallback needs the generator and it refuses.
@@ -318,7 +337,8 @@ impl Initiator {
         let result = match self.state {
             State::Reply { .. } => {
                 self.sends = self.sends.saturating_add(1);
-                self.write_initial(self.sends.is_multiple_of(FULL_EVERY) || !self.short_ok(env.now))
+                let full = self.sends.is_multiple_of(FULL_EVERY) || self.late.is_some() || !self.short_ok(env.now);
+                self.write_initial(full)
             }
             State::Resume { .. } => {
                 self.sends = self.sends.saturating_add(1);
@@ -346,6 +366,18 @@ impl Initiator {
         self.inbuf.zeroize();
         self.inlen = 0;
         self.late = None;
+    }
+
+    /// End the handshake, wherever it stands: like [`Initiator::shed`], and every secret of the key exchange and every
+    /// output still queued is wiped, so the machine may be kept to be written over by the next one. One that did not
+    /// establish takes nothing any more.
+    pub fn end(&mut self) {
+        self.shed();
+        self.out.discard();
+        self.seed = Secret::new([0; 32]);
+        if !matches!(self.state, State::Done) {
+            self.state = State::Failed;
+        }
     }
 
     fn settle(&mut self, result: Result<(), Failure>) -> Result<(), Failure> {
@@ -444,6 +476,9 @@ impl Initiator {
     /// Start a resumption with `ticket`: queue the Hello and, when early data is on, the 0-RTT keys.
     fn begin_resume<P: Provider>(&mut self, env: &mut Env<'_, P>, ticket: &Ticket) -> Result<(), Failure> {
         self.fresh_ephemeral(env, false)?;
+        let kem = [Secret::new(env.random()?), Secret::new(env.random()?)];
+        let (_, ek) = env.provider.kem_keygen(kem[0].expose(), kem[1].expose());
+        let ek = env.provider.kem_encaps_key_bytes(&ek);
         let th = hello_transcript(&HelloFields {
             version: VERSION,
             alpn: self.alpn.as_bytes(),
@@ -452,6 +487,7 @@ impl Initiator {
             aead: ticket.aead,
             tid: &ticket.tid,
             e: &self.e,
+            ek: &ek,
             credit: &self.credit,
         });
         let th_hello = th.snapshot();
@@ -464,10 +500,10 @@ impl Initiator {
             aead: ticket.aead,
             tid: ticket.tid,
             e: self.e,
+            ek: &ek,
             binder,
             credit: self.credit,
         };
-        self.remembered = ticket.credit;
         self.sends = 1;
         self.out.build(0, |w| hello.write(w))?;
         let ck_psk = psk_chain(&ticket.psk);
@@ -477,9 +513,15 @@ impl Initiator {
         });
         self.th = th;
         self.state = State::Resume {
-            ck_psk,
-            aead: ticket.aead,
-            binder,
+            hello: SentHello {
+                ck_psk,
+                aead: ticket.aead,
+                binder,
+                x25519: self.seed.clone(),
+                kem,
+                remembered: ticket.credit,
+                resume_until: ticket.expiry,
+            },
             echo: echo(&th_hello),
         };
         Ok(())
@@ -520,25 +562,20 @@ impl Initiator {
         Ok(())
     }
 
-    /// The Hello went unanswered: queue an Initial under the same destination id and keep what a late resume
+    /// The Hello went unanswered: queue the full Initial under the same destination id and keep what a late resume
     /// Reply needs. The caller is told, as for a reject, so it sends its early data again under the 1-RTT keys.
+    ///
+    /// The full Initial, also for a responder that caches the prekey: one that took the Hello sends its Reply again for
+    /// an Initial of at least a third of its size ([`crate::responder::RESEND_FACTOR`]), and the short one is smaller.
     fn fall_back<P: Provider>(&mut self, env: &mut Env<'_, P>) -> Result<(), Failure> {
-        let State::Resume {
-            ck_psk, aead, binder, ..
-        } = mem::replace(&mut self.state, State::Failed)
-        else {
+        let State::Resume { hello, .. } = mem::replace(&mut self.state, State::Failed) else {
             return Err(Failure::UnexpectedMessage);
         };
         self.late = Some(Late {
-            ck_psk,
-            aead,
-            binder,
+            hello,
             th: mem::take(&mut self.th),
-            seed: mem::replace(&mut self.seed, Secret::new([0; 32])),
-            remembered: self.remembered,
         });
-        let short = self.short_first(env.now);
-        self.begin_full(env, short, true)?;
+        self.begin_full(env, false, true)?;
         self.out.set_resume_rejected();
         Ok(())
     }
@@ -683,8 +720,11 @@ impl Initiator {
             peer_credit: self.peer_credit,
             local_credit: self.credit,
             remembered_credit: CreditRecord::NONE,
+            resume_until: resume_until(env.now, self.ticket_lifetime_s),
             cid_secret: secrets.cid,
         });
+        // A late resume Reply is not taken any more.
+        self.late = None;
         self.inbuf.zeroize();
         self.inlen = 0;
         self.state = State::Done;
@@ -693,60 +733,20 @@ impl Initiator {
 
     fn on_resume_reply<P: Provider>(&mut self, env: &mut Env<'_, P>, input: &[u8]) -> Result<(), Failure> {
         let reply = ResumeReply::parse(input).map_err(Failure::Malformed)?;
-        if matches!(self.state, State::Resume { .. }) {
-            let State::Resume {
-                ck_psk,
-                aead,
-                binder,
-                echo,
-            } = mem::replace(&mut self.state, State::Failed)
-            else {
-                return Err(Failure::UnexpectedMessage);
-            };
-            let (seed, remembered) = (self.seed.clone(), self.remembered);
-            let th = mem::take(&mut self.th);
-            let mut tried = th.clone();
-            let Ok(secrets) = open_resume_reply(env, &seed, &ck_psk, &binder, &mut tried, &reply) else {
-                // A reply that does not confirm is dropped, whatever check refused it; the Hello is still
-                // outstanding.
-                self.th = th;
-                self.state = State::Resume {
-                    ck_psk,
-                    aead,
-                    binder,
-                    echo,
-                };
-                return Err(Failure::Authentication);
-            };
-            self.th = tried;
-            self.finish_resume(aead, secrets, reply, remembered);
-            return Ok(());
-        }
-        // The Hello was given up for a full handshake: its reply may still come, and it only counts if it
-        // authenticates against the Hello's own transcript. A forgery changes nothing.
-        let (State::Reply { .. } | State::Decap { .. } | State::Sign { .. }) = self.state else {
-            return Err(Failure::UnexpectedMessage);
+        // A Hello given up for a full handshake may still be answered: its Reply counts if it authenticates against
+        // that Hello's own transcript.
+        let (hello, th) = match (&self.state, &self.late) {
+            (State::Resume { hello, .. }, _) => (hello, &self.th),
+            (State::Reply { .. } | State::Decap { .. } | State::Sign { .. }, Some(late)) => (&late.hello, &late.th),
+            _ => return Err(Failure::UnexpectedMessage),
         };
-        let Some(late) = self.late.as_ref() else {
-            return Err(Failure::UnexpectedMessage);
-        };
-        let mut th = late.th.clone();
-        let secrets = open_resume_reply(env, &late.seed, &late.ck_psk, &late.binder, &mut th, &reply)
-            .map_err(|_| Failure::Authentication)?;
-        let (aead, remembered) = (late.aead, late.remembered);
-        self.late = None;
-        self.out.take_request();
-        self.finish_resume(aead, secrets, reply, remembered);
-        Ok(())
-    }
-
-    /// Complete a resumption whose reply authenticated.
-    fn finish_resume(&mut self, aead: Aead, secrets: AppSecrets, reply: ResumeReply, remembered: CreditRecord) {
+        // A Reply that does not confirm is dropped, whatever check refused it, and changes nothing.
+        let secrets = open_resume_reply(env, hello, th.clone(), &reply).map_err(|_| Failure::Authentication)?;
         self.out.established = Some(Established {
             peer: self.peer,
             alpn: self.alpn,
             traffic: Traffic {
-                aead,
+                aead: hello.aead,
                 send: secrets.initiator,
                 recv: secrets.responder,
             },
@@ -755,36 +755,41 @@ impl Initiator {
             resumed: true,
             peer_credit: reply.credit,
             local_credit: self.credit,
-            remembered_credit: remembered,
+            remembered_credit: hello.remembered,
+            resume_until: hello.resume_until,
             cid_secret: secrets.cid,
         });
+        self.late = None;
+        self.out.take_request();
         // The Hello was answered: a later loss timer has nothing to send again.
         self.out.clear_message();
         self.inbuf.zeroize();
         self.inlen = 0;
         self.state = State::Done;
+        Ok(())
     }
 }
 
-/// Derive the session secrets of a resumption from its reply and check the confirmation tag.
+/// Derive the session secrets of a resumption from the Reply to `hello`, whose transcript is `th`, and check the
+/// confirmation tag.
 fn open_resume_reply<P: Provider>(
     env: &Env<'_, P>,
-    seed: &Secret<32>,
-    ck_psk: &Secret<32>,
-    binder: &[u8; 32],
-    th: &mut Transcript,
-    reply: &ResumeReply,
+    hello: &SentHello,
+    mut th: Transcript,
+    reply: &ResumeReply<'_>,
 ) -> Result<AppSecrets, Failure> {
     let p = env.provider;
     let ss_x = p
-        .x25519_dh(&p.x25519_secret(seed.expose()), &reply.e)
+        .x25519_dh(&p.x25519_secret(hello.x25519.expose()), &reply.e)
         .map_err(|_| Failure::InvalidPeerKey)?;
-    absorb_resume_reply(th, binder, &reply.scid, &reply.e, reply.credit);
-    let ck1 = chain(ck_psk, ss_x.expose());
+    let (dk, _) = p.kem_keygen(hello.kem[0].expose(), hello.kem[1].expose());
+    let ss_k = p.kem_decapsulate(&dk, &p.kem_ciphertext(reply.ct)?)?;
+    absorb_resume_reply(&mut th, &hello.binder, &reply.scid, &reply.e, reply.ct, reply.credit);
+    let ck1 = mix_shared(&hello.ck_psk, &ss_k, &ss_x);
     let secrets = application_secrets(&ck1, &th.snapshot());
     let mut tickets = [0u8; 81];
     let n = reply.tickets.encode(&mut tickets).map_err(Failure::BadPayload)?;
-    let expected = confirmation(&secrets.confirm, th, tickets.get(..n).unwrap_or_default());
+    let expected = confirmation(&secrets.confirm, &mut th, tickets.get(..n).unwrap_or_default());
     if ct_eq(&expected, &reply.confirm) {
         Ok(secrets)
     } else {

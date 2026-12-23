@@ -52,6 +52,8 @@ SetEst(o, e) == [o EXCEPT !.est = e]
 SetRR(o) == [o EXCEPT !.rr = TRUE]
 \* fail: announced and the buffer are left as they are
 Fail(o, f) == [o EXCEPT !.send = FALSE, !.req = 0, !.early = 0, !.est = 0, !.rr = FALSE, !.failed = f]
+\* discard: the bytes and min_len of the buffer are left as they are
+Discard(o) == [Fail(o, 0) EXCEPT !.len = 0, !.ann = FALSE]
 
 \* poll, in the order of the code
 PollOut(o) ==

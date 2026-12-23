@@ -92,9 +92,9 @@ Pieces(m) ==
       [] m.k = "finish" -> <<U8(5), Len16(m.sealed), Pc(m.sealed)>>
       [] m.k = "hello" ->
             <<U8(6), U8(m.ver), Len8(m.dcid), Pc(m.dcid), Len8(m.scid), Pc(m.scid), AlpnLen(m.alpn), Pc(m.alpn),
-              U8(m.aead), Pc(m.tid), Pc(m.e), Pc(m.binder), Pc(m.cr)>>
+              U8(m.aead), Pc(m.tid), Pc(m.e), Pc(m.ek), Pc(m.binder), Pc(m.cr)>>
       [] m.k = "rreply" ->
-            <<U8(7), Len8(m.scid), Pc(m.scid), Pc(m.e), U8(Len(m.tickets))>> \o TicketPieces(m.tickets)
+            <<U8(7), Len8(m.scid), Pc(m.scid), Pc(m.e), Pc(m.ct), U8(Len(m.tickets))>> \o TicketPieces(m.tickets)
             \o <<Pc(m.cr), Pc(m.confirm)>>
       [] m.k = "idsig" ->
             <<U8(m.alg), Len16(m.pk), Pc(m.pk), Len16(m.sig), Pc(m.sig)>> \o (IF m.cr = <<>> THEN <<>> ELSE <<Pc(m.cr)>>)
@@ -191,8 +191,9 @@ InitialSch(full) == <<F("u8"), F("cid"), F("cid"), F("alpn"), F("offer"), Fix(32
 RejectSch == <<Fix(16)>>
 ReplySch == <<F("cid"), F("aead"), Fix(32), Fix(CtLen), F("sealed")>>
 FinishSch == <<F("sealed")>>
-HelloSch == <<F("u8"), F("cid"), F("cid"), F("alpn"), F("aead"), Fix(TidLen), Fix(32), Fix(32), Fix(CrLen)>>
-RReplySch == <<F("cid"), Fix(32), F("tickets"), Fix(CrLen), Fix(32)>>
+HelloSch == <<F("u8"), F("cid"), F("cid"), F("alpn"), F("aead"), Fix(TidLen), Fix(32), Fix(EkLen), Fix(32),
+              Fix(CrLen)>>
+RReplySch == <<F("cid"), Fix(32), Fix(CtLen), F("tickets"), Fix(CrLen), Fix(32)>>
 IdSigSch(a, wc) == <<Exact16(P!Pk[a], "public key length"), Exact16(P!Sig[a], "signature length")>>
                    \o (IF wc THEN <<Fix(CrLen)>> ELSE <<>>)
 
@@ -222,11 +223,12 @@ ParseHello(b) ==
     LET r == Typed(b, 6, HelloSch)
     IN IF r.res # "ok" THEN r
        ELSE Ok([k |-> "hello", ver |-> r.vs[1], dcid |-> r.vs[2], scid |-> r.vs[3], alpn |-> r.vs[4], aead |-> r.vs[5],
-                tid |-> r.vs[6], e |-> r.vs[7], binder |-> r.vs[8], cr |-> r.vs[9]])
+                tid |-> r.vs[6], e |-> r.vs[7], ek |-> r.vs[8], binder |-> r.vs[9], cr |-> r.vs[10]])
 ParseRReply(b) ==
     LET r == Typed(b, 7, RReplySch)
     IN IF r.res # "ok" THEN r
-       ELSE Ok([k |-> "rreply", scid |-> r.vs[1], e |-> r.vs[2], tickets |-> r.vs[3], cr |-> r.vs[4], confirm |-> r.vs[5]])
+       ELSE Ok([k |-> "rreply", scid |-> r.vs[1], e |-> r.vs[2], ct |-> r.vs[3], tickets |-> r.vs[4], cr |-> r.vs[5],
+                confirm |-> r.vs[6]])
 ParseIdSig(b, wc) ==
     IF Len(b) = 0 THEN Tr(1)
     ELSE IF b[1] \notin 1..4 THEN Un("unknown identity algorithm")
@@ -276,10 +278,10 @@ Fulls == {[k |-> "initial", full |-> TRUE, ver |-> 1, dcid |-> pr[1], scid |-> p
 Rejects == {[k |-> "reject", ty |-> t, echo |-> x] : t \in {3, 8}, x \in {Z(16), P16}}
 Replies == {[k |-> "reply", scid |-> s, aead |-> a, e |-> E32, ct |-> Ct1, sealed |-> x] : s \in Cids, a \in 1..2, x \in Sealeds}
 Finishes == {[k |-> "finish", sealed |-> x] : x \in Sealeds}
-Hellos == {[k |-> "hello", ver |-> 1, dcid |-> d, scid |-> s, alpn |-> a, aead |-> g, tid |-> P16, e |-> E32, binder |-> H32,
-            cr |-> CrA] : d \in Cids, s \in {C0, C20}, a \in {A1, A32}, g \in 1..2}
+Hellos == {[k |-> "hello", ver |-> 1, dcid |-> d, scid |-> s, alpn |-> a, aead |-> g, tid |-> P16, e |-> E32, ek |-> Ek1,
+            binder |-> H32, cr |-> CrA] : d \in Cids, s \in {C0, C20}, a \in {A1, A32}, g \in 1..2}
 TicketSeqs == {<<>>, <<Ent1>>, <<Ent1, Ent2>>, <<Ent2, Ent1, Ent2>>, <<Ent1, Ent2, Ent1, Ent2>>}
-RReplies == {[k |-> "rreply", scid |-> s, e |-> E32, tickets |-> t, cr |-> CrA, confirm |-> H32] : s \in {C0, C20}, t \in TicketSeqs}
+RReplies == {[k |-> "rreply", scid |-> s, e |-> E32, ct |-> Ct1, tickets |-> t, cr |-> CrA, confirm |-> H32] : s \in {C0, C20}, t \in TicketSeqs}
 IdSigs == {[k |-> "idsig", alg |-> a, pk |-> Pat(P!Pk[a], 43), sig |-> Pat(P!Sig[a], 47), cr |-> c] : a \in 1..4, c \in {<<>>, CrA}}
 Msgs == Shorts \cup Fulls \cup Rejects \cup Replies \cup Finishes \cup Hellos \cup RReplies \cup IdSigs
 
@@ -287,7 +289,7 @@ Msgs == Shorts \cup Fulls \cup Rejects \cup Replies \cup Finishes \cup Hellos \c
 BadInitial(a) == [k |-> "initial", full |-> FALSE, ver |-> 1, dcid |-> C4, scid |-> C4, alpn |-> a, offer |-> 1,
                   e |-> E32, pre |-> H32, cr |-> CrA]
 BadHello(a) == [k |-> "hello", ver |-> 1, dcid |-> C4, scid |-> C4, alpn |-> a, aead |-> 1, tid |-> P16, e |-> E32,
-                binder |-> H32, cr |-> CrA]
+                ek |-> Ek1, binder |-> H32, cr |-> CrA]
 WrittenAlpns == {<<>>, Pat(33, 11), Pat(255, 13)}
 A256 == Pat(256, 13)
 
@@ -349,7 +351,7 @@ Classes ==
              /\ \A v \in {0, 33, 255} : ParseHello(Set(b, S(7), v)) = Un("alpn length")
              /\ \A v \in {0, 3, 255} : ParseHello(Set(b, S(9), v)) = Un("unknown aead")
        /\ msg.k = "rreply" =>
-             \A v \in {MaxBatch + 1, MaxBatch + 2, 255} : ParseRReply(Set(b, S(5), v)) = Un("ticket count")
+             \A v \in {MaxBatch + 1, MaxBatch + 2, 255} : ParseRReply(Set(b, S(6), v)) = Un("ticket count")
        /\ msg.k = "idsig" =>
              /\ \A v \in {0, 5, 255} : ParseOwn(msg, Set(b, 1, v)) = Un("unknown identity algorithm")
              /\ \A n \in {P!Pk[msg.alg] - 1, P!Pk[msg.alg] + 1} : ParseOwn(msg, Set2(b, S(2), n)) = Un("public key length")

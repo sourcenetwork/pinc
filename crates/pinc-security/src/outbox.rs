@@ -3,7 +3,7 @@
 //! Invariants: it holds at most one outgoing message (the last flight, kept so it can be sent again), at most one
 //! outstanding key request, and at most one of each event. `poll` hands them out in a fixed order (key request,
 //! message, early keys, resume rejected, established, failure) and each exactly once; a failure discards everything
-//! else queued.
+//! else queued, and a machine that ended keeps nothing queued.
 
 use pinc_crypto::IdentityAlg;
 use pinc_crypto::Provider;
@@ -142,6 +142,17 @@ impl Outbox {
         self.failed = Some(failure);
     }
 
+    /// Forget everything queued, the keys of a session among it: nothing is handed out any more.
+    pub(crate) fn discard(&mut self) {
+        self.clear_message();
+        self.request = None;
+        self.announced = false;
+        self.early = None;
+        self.established = None;
+        self.resume_rejected = false;
+        self.failed = None;
+    }
+
     /// Answer the outstanding request, if any, from software keys.
     pub(crate) fn answer_soft<'b, P: Provider>(
         &self,
@@ -264,6 +275,11 @@ impl OutboxProbe {
     /// Replace everything queued with `failure`.
     pub fn fail(&mut self, failure: Failure) {
         self.0.fail(failure);
+    }
+
+    /// Forget everything queued.
+    pub fn discard(&mut self) {
+        self.0.discard();
     }
 
     /// Set the outstanding request: a decapsulation when `decap`, else a signature of Ed25519, under `key`.

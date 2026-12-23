@@ -25,6 +25,21 @@ use crate::error::{Error, Result};
 use crate::keys::Prekeys;
 use crate::node::{AnyEp, PEERS, RELAYS};
 
+/// The tickets an endpoint gives its peers to resume with ([`Builder::ticket_lifetime`](crate::Builder::ticket_lifetime),
+/// [`Builder::tickets_per_session`](crate::Builder::tickets_per_session)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Resumption {
+    pub tickets: u8,
+    pub lifetime_s: u32,
+}
+
+impl Resumption {
+    pub(crate) const DEFAULT: Self = Self {
+        tickets: 1,
+        lifetime_s: pinc_security::tickets::DEFAULT_TICKET_LIFETIME_S,
+    };
+}
+
 /// The endpoint configuration `cfg` asks for. An endpoint that serves other nodes, as a hub or in the relay role,
 /// sends no tail repair on its sessions, as a relay host sends none. A host that gave its socket's receive buffer turns
 /// the budget of first windows on, sized from it, and sizes the pace of token admissions past the half-open cap from
@@ -37,6 +52,8 @@ fn endpoint_config<S, A>(cfg: &CoreConfig<S, A>, seed: u64) -> pinc_core::Endpoi
     ecfg.conn.credit = pinc_security::CreditRecord::new(cfg.limits.stream_window, cfg.limits.streams, u16::MAX);
     ecfg.conn.tail_repair = !(cfg.hub || cfg.relaying);
     ecfg.conn.early_data = cfg.early_data;
+    ecfg.tickets_per_session = cfg.resumption.tickets;
+    ecfg.ticket_lifetime_s = cfg.resumption.lifetime_s;
     if cfg.recv_buffer > 0 {
         let windows = pinc_core::first_windows_for(cfg.recv_buffer as u64);
         ecfg.first_windows = windows;
@@ -230,6 +247,7 @@ mod tests {
             mtu: 1500,
             recv_buffer: 0,
             early_data: false,
+            resumption: Resumption::DEFAULT,
             locals: vec!["127.0.0.1:1".parse().unwrap()],
             relays: Vec::new(),
             hub: false,

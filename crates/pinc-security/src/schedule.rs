@@ -5,8 +5,12 @@
 //! prekey, the identities and the signatures), each as a length-prefixed field, so two different handshakes never share a transcript; the chain
 //! starts at `ck0 = hash("chain")`, mixes in the post-quantum and the classical secrets together
 //! (`extract(ck0, ss_K || ss_X)`), and the application keys come from a second extraction over the final transcript,
-//! so they depend on everything the peers signed. Both roles derive through the same functions, so they cannot drift.
+//! so they depend on everything the peers signed. A resumption's chain takes the ticket's pre-shared key first and then
+//! two fresh secrets of its own in the same way (`extract(extract(ck0, psk), ss_K || ss_X)`): its session keys need all
+//! three, and its 0-RTT keys, which exist before the responder answered, the pre-shared key alone. Both roles derive
+//! through the same functions, so they cannot drift.
 
+use pinc_crypto::provider::{KEM_CIPHERTEXT_LEN, KEM_ENCAPS_KEY_LEN};
 use pinc_crypto::{Aead, IdentityAlg, Provider, Secret, Transcript, expand, extract};
 use pinc_wire::Writer;
 use zeroize::Zeroize;
@@ -111,14 +115,21 @@ pub(crate) struct HandshakeKeys {
     pub responder: Secret<32>,
 }
 
-/// `ck1 = extract(ck0, ss_K || ss_X)` and the handshake secrets `expand(ck1, label, th1)`.
-pub(crate) fn handshake_keys(ss_k: &Secret<32>, ss_x: &Secret<32>, th1: &[u8; 32]) -> HandshakeKeys {
+/// `extract(ck, ss_K || ss_X)`: the post-quantum and the classical shared secret of one exchange, mixed into the chain
+/// `ck` together. The full handshake starts from [`initial_chain`], a resumption from [`psk_chain`].
+pub(crate) fn mix_shared(ck: &Secret<32>, ss_k: &Secret<32>, ss_x: &Secret<32>) -> Secret<32> {
     let mut ikm = [0u8; 64];
     let (k, x) = ikm.split_at_mut(32);
     k.copy_from_slice(ss_k.expose());
     x.copy_from_slice(ss_x.expose());
-    let ck1 = chain(&initial_chain(), &ikm);
+    let mixed = chain(ck, &ikm);
     ikm.zeroize();
+    mixed
+}
+
+/// `ck1 = extract(ck0, ss_K || ss_X)` and the handshake secrets `expand(ck1, label, th1)`.
+pub(crate) fn handshake_keys(ss_k: &Secret<32>, ss_x: &Secret<32>, th1: &[u8; 32]) -> HandshakeKeys {
+    let ck1 = mix_shared(&initial_chain(), ss_k, ss_x);
     HandshakeKeys {
         initiator: derive(&ck1, labels::HANDSHAKE_INITIATOR, th1),
         responder: derive(&ck1, labels::HANDSHAKE_RESPONDER, th1),
@@ -170,6 +181,7 @@ pub(crate) struct HelloFields<'a> {
     pub aead: Aead,
     pub tid: &'a [u8; 16],
     pub e: &'a [u8; 32],
+    pub ek: &'a [u8; KEM_ENCAPS_KEY_LEN],
     pub credit: &'a CreditRecord,
 }
 
@@ -184,6 +196,7 @@ pub(crate) fn hello_transcript(f: &HelloFields<'_>) -> Transcript {
     th.absorb("aead", &[aead_tag(f.aead)]);
     th.absorb("tid", f.tid);
     th.absorb("e", f.e);
+    th.absorb("ek", f.ek);
     th.absorb("credit", &f.credit.encode());
     th
 }
@@ -199,17 +212,19 @@ pub(crate) fn early_secret(ck_psk: &Secret<32>, th_hello: &[u8; 32]) -> Secret<3
     derive(ck_psk, labels::EARLY_DATA, th_hello)
 }
 
-/// Absorb the rest of a resumption: the binder, the responder's connection id and public value.
+/// Absorb the rest of a resumption: the binder, the responder's connection id, public values and credit record.
 pub(crate) fn absorb_resume_reply(
     th: &mut Transcript,
     binder: &[u8; 32],
     scid: &ConnId,
     e: &[u8; 32],
+    ct: &[u8; KEM_CIPHERTEXT_LEN],
     credit: CreditRecord,
 ) {
     th.absorb("binder", binder);
     th.absorb("r_scid", scid.as_bytes());
     th.absorb("r_e", e);
+    th.absorb("ct", ct);
     th.absorb("r_credit", &credit.encode());
 }
 
