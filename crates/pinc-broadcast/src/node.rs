@@ -4,10 +4,11 @@
 //! no clock and owns no socket: the host reports frames, timers and carrier events and answers through the
 //! [`Host`] trait; the machine answers with frames, [`Event`]s and [`Trace`] records.
 //!
-//! Invariants: every table is bounded; a full table refuses the new entry instead of evicting; iteration over a
-//! table that a step also mutates is avoided or done through disjoint fields; every collection is ordered, so two
-//! runs with the same inputs take the same steps; the steady path (a message published, pushed, delivered) allocates
-//! nothing once the topic's tables exist.
+//! Invariants: every table is bounded; a full table refuses the new entry instead of evicting, except that a full
+//! topic table first drops one topic nothing is owed for ([`Topics::topic`]) and refuses only if there is none;
+//! iteration over a table that a step also mutates is avoided or done through disjoint fields; every collection is
+//! ordered, so two runs with the same inputs take the same steps; the steady path (a message published, pushed,
+//! delivered) allocates nothing once the topic's tables exist.
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
@@ -34,8 +35,9 @@ pub struct Limits {
     pub max_body: usize,
     /// The bytes of message data (heads and bodies) one topic log holds on a hub.
     pub log_bytes: usize,
-    /// The most topics the node tracks at once. On a hub it covers its own topics and every member's together: past it
-    /// a member's join is answered with `Event::HubFull` at the member, which asks again until the hub has room.
+    /// The most topics the node tracks at once; a topic nothing is owed for makes room for a new one. On a hub it
+    /// covers its own topics and every member's together: past it a member's join is answered with `Event::HubFull` at
+    /// the member, which asks again until the hub has room.
     pub max_topics: usize,
     /// The most subscribers the node learns or announces per topic.
     pub max_subscribers: usize,
@@ -140,7 +142,7 @@ pub enum Refused {
         /// The configured limit, in bytes.
         limit: usize,
     },
-    /// The node tracks as many topics as it can.
+    /// The node tracks as many topics as it can and still owes something for each, so none can make room.
     TopicsFull,
     /// The signature could not be produced.
     Sign,
@@ -211,6 +213,9 @@ pub(crate) struct Topic {
     pub(crate) stale: BTreeSet<NodeId>,
     /// Hub: the message log.
     pub(crate) log: Option<HubLog>,
+    /// Hub: [`Topics::released_gone`] when this entry was made. An earlier entry of the topic may have dropped a
+    /// message logged up to then.
+    gone_before: Option<u64>,
     /// Hub: the subscribers whose stream had no room, each with its place in the log (see [`Behind`]). Such a
     /// subscriber is pushed nothing new: it is served from that place, in order.
     pub(crate) behind: BTreeMap<NodeId, Behind>,
@@ -228,7 +233,7 @@ pub(crate) struct Topic {
 }
 
 impl Topic {
-    fn new(id_key: IdKey) -> Self {
+    fn new(id_key: IdKey, gone_before: Option<u64>) -> Self {
         Self {
             sub: false,
             confirmed: false,
@@ -247,6 +252,7 @@ impl Topic {
             told_seq: 0,
             stale: BTreeSet::new(),
             log: None,
+            gone_before,
             behind: BTreeMap::new(),
             forgot: None,
             seen: Seen::with_capacity(SEEN_CAP, id_key),
@@ -256,10 +262,11 @@ impl Topic {
     }
 
     /// Nothing is owed for the topic: the node does not subscribe or wait to, the topic has no subscriber, publisher,
-    /// recipient or place to serve, no list version was told, no log, forgotten span or repair outstanding, no
-    /// hint, and every id it saw has expired, so a late copy finds
-    /// no dedupe entry to miss. The hub's list the fallback sends to, the node's own pending publishes and its held
-    /// messages are checked by [`Topics::releasable`].
+    /// recipient or place to serve, no list version was told, no logged message, forgotten span or repair
+    /// outstanding, no hint, and every id it saw has expired, so a late copy finds no dedupe entry to miss. When the
+    /// log last dropped a message outlives the entry in [`Topics::released_gone`]. The hub's list the
+    /// fallback sends to, the node's own pending publishes and its held messages are checked by
+    /// [`Topics::releasable`].
     fn idle(&self) -> bool {
         !self.sub
             && !self.refused
@@ -291,6 +298,12 @@ impl Topic {
             self.forgot
                 .map_or((from_ms, wall_ms), |(f, a)| (f.min(from_ms), a.max(wall_ms))),
         );
+    }
+
+    /// Whether a message logged at or after `since_ms` has left the log of this entry, or may have left that of an
+    /// earlier entry of the topic.
+    pub(crate) fn dropped_since(&self, since_ms: u64) -> bool {
+        self.log.as_ref().is_some_and(|l| l.dropped_since(since_ms)) || self.gone_before.is_some_and(|w| w >= since_ms)
     }
 
     /// Whether a subscription asking for the topic from `since_ms` is not offered something the hub owed a
@@ -366,6 +379,9 @@ pub struct Topics {
     pub(crate) hlc: Hlc,
     pub(crate) primary: Option<NodeId>,
     pub(crate) topics: BTreeMap<Vec<u8>, Topic>,
+    /// Hub: when the newest message any released topic's log had dropped was logged (its wall clock). A floor can be of
+    /// any age, so this never lapses; it is one time for all released topics, so that it needs no table.
+    released_gone: Option<u64>,
     pub(crate) pending: Vec<Pending>,
     /// How many of `pending` are [`Pending::unsent`]. While it is not zero a new publish waits behind them.
     pub(crate) unsent: usize,
@@ -472,6 +488,7 @@ impl Topics {
             hlc: Hlc::new(wall_ms, 0),
             primary: cfg.is_hub.then_some(cfg.me),
             topics: BTreeMap::new(),
+            released_gone: None,
             pending: Vec::new(),
             unsent: 0,
             room_at: None,
@@ -574,7 +591,7 @@ impl Topics {
     /// hint). It is kept beside the hub's list, which a hint never enters: that list is the hub's at its version, which
     /// later changes are applied to. A hub's list that names the node covers it, and the hint is dropped. Hints are
     /// bounded by `max_subscribers`: when they are full a new one is refused (false), the kept ones stay. False also
-    /// if the topic table is full.
+    /// if the topic table is full and no topic in it is idle.
     pub fn hint(&mut self, topic: &[u8], member: &NodeId) -> bool {
         if *member == self.me || !self.ensure_topic(topic) {
             return false;
@@ -632,8 +649,16 @@ impl Topics {
     /// Drop every entry nothing is owed for (see [`Topic::idle`]).
     pub(crate) fn release_idle(&mut self) {
         let mut topics = core::mem::take(&mut self.topics);
-        topics.retain(|k, st| !self.releasable(k, st));
+        let mut gone = self.released_gone;
+        topics.retain(|k, st| {
+            let drop = self.releasable(k, st);
+            if drop {
+                gone = gone.max(st.log.as_ref().and_then(HubLog::gone));
+            }
+            !drop
+        });
         self.topics = topics;
+        self.released_gone = gone;
     }
 
     /// The state of `topic`, created if the table has room. A full table first drops one entry nothing is owed for.
@@ -645,9 +670,11 @@ impl Topics {
                     .iter()
                     .find(|(k, st)| self.releasable(k, st))
                     .map(|(k, _)| k.clone());
-                self.topics.remove(&idle?);
+                let old = self.topics.remove(&idle?)?;
+                self.released_gone = self.released_gone.max(old.log.as_ref().and_then(HubLog::gone));
             }
-            self.topics.insert(topic.to_vec(), Topic::new(self.id_key));
+            self.topics
+                .insert(topic.to_vec(), Topic::new(self.id_key, self.released_gone));
         }
         self.topics.get_mut(topic)
     }

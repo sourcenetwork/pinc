@@ -124,7 +124,10 @@ impl Topics {
             };
             let from = b.next;
             let place = loop {
-                let Some(log) = st.log.as_ref() else { break Place::Gone };
+                // No message was logged since the entry was made: only the notice is owed.
+                let Some(log) = st.log.as_ref() else {
+                    break Place::Caught;
+                };
                 // Messages that left the log are missed: go on from the oldest one still here, and tell the subscriber.
                 if b.next < log.base() {
                     b.lost = true;

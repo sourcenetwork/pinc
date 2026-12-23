@@ -13,7 +13,7 @@
 #[path = "broadcast_common.rs"]
 mod common;
 
-use common::{Net, SEC, keypair};
+use common::{Ev, Net, SEC, keypair};
 use pinc_broadcast::wire::MAX_HEAD;
 use pinc_broadcast::{Config, IdKey, Limits, Refused, StartError, Topics};
 use pinc_crypto::IdentityAlg;
@@ -203,7 +203,8 @@ fn the_subscriber_set_a_publisher_learns_is_capped_by_config() {
 }
 
 /// A topic the node no longer subscribes to and owes nothing for frees its slot: a node that has used more distinct
-/// topics over its life than the table holds can still take a new one.
+/// topics over its life than the table holds can still take a new one. This is a member that shared none of them; see
+/// the next test for one that did.
 #[test]
 fn a_topic_left_idle_frees_its_slot_in_the_table() {
     let limits = Limits {
@@ -222,8 +223,35 @@ fn a_topic_left_idle_frees_its_slot_in_the_table() {
         net.unsubscribe(1, &topic);
         net.pump();
     }
+    // The hub told a list of each topic it took, so it releases none: the first two fill its table.
+    assert_eq!(net.nodes[0].t.topic_count(), 2);
+    assert!(net.events(1).iter().any(|e| matches!(e, Ev::HubFull { .. })));
     let n = &mut net.nodes[1];
     assert!(n.t.subscribe(&mut n.h, SEC, b"next").is_ok());
+}
+
+/// A topic the member shared keeps its slot after the member leaves it, for the rest of the node's life: the
+/// hub-less fallback sends to the last list the hub told it, and the hub tells no list to a node that left.
+#[test]
+fn a_topic_shared_with_another_subscriber_keeps_its_slot_after_the_member_leaves_it() {
+    let limits = Limits {
+        max_topics: 1,
+        ..Limits::default()
+    };
+    let mut net = Net::with_limits(&[IdentityAlg::Ed25519; 3], 1, SEC, limits);
+    for i in 1..3 {
+        net.attach(i);
+        net.set_primary(i, 0);
+        net.subscribe(i, T);
+    }
+    net.unsubscribe(1, T);
+    net.unsubscribe(2, T);
+    net.advance(2 * pinc_broadcast::consts::SEEN_TTL);
+    let other = net.id(2);
+    assert!(net.nodes[1].t.known_subscribers(T).contains(&other));
+    let now = net.now;
+    let n = &mut net.nodes[1];
+    assert_eq!(n.t.subscribe(&mut n.h, now, b"next").unwrap_err(), Refused::TopicsFull);
 }
 
 /// A topic the node only published to keeps its slot while its ids are in the dedupe set, so a late copy is still not

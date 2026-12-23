@@ -67,6 +67,11 @@ impl HubLog {
         self.gone.is_some_and(|w| w >= since_ms)
     }
 
+    /// When the newest message that left the log was logged, on the hub's wall clock.
+    pub(crate) const fn gone(&self) -> Option<u64> {
+        self.gone
+    }
+
     /// Whether a message of `origin` is logged here.
     pub(crate) fn holds(&self, origin: &NodeId) -> bool {
         self.origins.contains_key(origin)
