@@ -17,6 +17,7 @@ mod common;
 
 use common::{Ev, Net, NodeHost, SEC, ty};
 use pinc_broadcast::Topics;
+use pinc_broadcast::consts::{LOG_WINDOW, SEEN_TTL};
 use pinc_crypto::IdentityAlg;
 
 const T: &[u8] = b"told";
@@ -298,6 +299,89 @@ fn a_subscriber_let_go_that_catches_up_into_a_stream_with_no_room_for_the_notice
     let after = net.publish(1, T, b"after");
     net.advance(SEC / 10);
     assert_eq!(net.delivered(2).last(), Some(&after));
+}
+
+/// The topic that gives subscriber 2 its floor in the tests of a released topic.
+const F: &[u8] = b"floor";
+
+/// Hub 0, publisher 1, and subscriber 2 whose floor lies before a message of each of `topics`; each message left the
+/// hub's log and its dedupe set, and the publisher is still known, so no topic was released yet.
+fn dropped_after_the_floor(limits: pinc_broadcast::Limits, topics: &[&[u8]]) -> Net {
+    let mut net = Net::with_limits(&[IdentityAlg::Ed25519; 4], 1, SEC, limits);
+    for i in 1..4 {
+        net.attach(i);
+        net.set_primary(i, 0);
+    }
+    net.subscribe(2, F);
+    net.publish(1, F, b"floor");
+    net.advance(5 * SEC);
+    for t in topics {
+        net.publish(1, t, b"dropped");
+    }
+    net.advance(LOG_WINDOW + SEEN_TTL + 10 * SEC);
+    assert_eq!(net.nodes[0].t.log_len(T), 0);
+    assert_eq!(net.nodes[0].t.topic_count(), 1 + topics.len());
+    net
+}
+
+#[test]
+fn a_replay_from_before_a_message_a_released_topic_dropped_is_told_and_a_first_subscription_is_not() {
+    let mut net = dropped_after_the_floor(pinc_broadcast::Limits::default(), &[T]);
+    end_session(&mut net, 1);
+    let now = net.now;
+    at_hub(&mut net, |t, h, _| t.on_timer(h, now));
+    assert_eq!(net.nodes[0].t.topic_count(), 1, "the sweep released the topic");
+    let at = net.now + SEC;
+    restart(&mut net, at);
+    assert_eq!(told(&net, 2), 1, "a message was dropped since its floor");
+    // The new entry knows of the drop, and a member that subscribes for the first time asks from after it.
+    net.subscribe(3, T);
+    net.advance(SEC);
+    assert_eq!(told(&net, 3), 0);
+    assert_eq!(told(&net, 2), 1, "once");
+}
+
+#[test]
+fn a_topic_evicted_for_a_new_one_keeps_the_notice_it_owed_a_replay() {
+    let limits = pinc_broadcast::Limits {
+        max_topics: 3,
+        ..pinc_broadcast::Limits::default()
+    };
+    let mut net = dropped_after_the_floor(limits, &[T, b"u"]);
+    // The publisher leaves and no timer runs: the table is full, with two idle topics, until a new one arrives.
+    end_session(&mut net, 1);
+    assert_eq!(net.nodes[0].t.topic_count(), 3);
+    net.publish(3, b"new", b"x");
+    assert_eq!(net.nodes[0].t.log_len(b"new"), 1);
+    assert_eq!(net.nodes[0].t.topic_count(), 3, "one idle topic made room");
+    let at = net.now + SEC;
+    restart(&mut net, at);
+    assert_eq!(told(&net, 2), 1);
+}
+
+#[test]
+fn a_notice_for_a_released_topic_waits_for_room_in_the_stream() {
+    let mut net = dropped_after_the_floor(pinc_broadcast::Limits::default(), &[T]);
+    end_session(&mut net, 1);
+    let now = net.now;
+    at_hub(&mut net, |t, h, _| t.on_timer(h, now));
+    assert_eq!(net.nodes[0].t.topic_count(), 1);
+    let (sub, since) = (net.id(2), common::WALL0.to_be_bytes());
+    net.subscribe(2, T);
+    let before = told(&net, 2);
+    // It replays from before the drop, and its stream takes nothing: the topic has no log to be behind in.
+    net.nodes[0].h.full.insert(sub);
+    let mut replay = since.to_vec();
+    replay.push(1);
+    at_hub(&mut net, |t, h, now| t.frame(h, now, &sub, ty::SUB, T, &replay));
+    assert_eq!(told(&net, 2), before);
+    assert_eq!(net.nodes[0].t.behind_count(T), 1, "the hub owes it the notice");
+    set_full(&mut net, 2, false);
+    assert_eq!(told(&net, 2), before + 1);
+    assert_eq!(net.nodes[0].t.behind_count(T), 0);
+    // And it is pushed live.
+    let live = net.publish(3, T, b"live");
+    assert_eq!(net.delivered(2).last(), Some(&live));
 }
 
 /// A new life of subscriber 2: the hubs forget the old one's subscriptions, it subscribes, the hub reports its floor

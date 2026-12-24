@@ -20,12 +20,14 @@
 //! subscriber), once for the subscription or the request. That is the case when a SUB that makes the member a live
 //! subscriber, or the replay a restarted member asks for from its floor, asks from a time at or before a message the
 //! log has dropped since (evicted or expired; the floor's own message counts, so a member that restarts after the log
-//! let go of the last message it was sent is told although nothing else may be missing). Or when it asks from a time
-//! the answer does not reach back from to a message the hub owed a subscriber whose session ended while it was
-//! behind: after that message was logged and no later than the hub forgot the place (`Topic::forgot`; the subscriber
-//! that was behind asks from before its session ended, so it is told unless its answer covers what it was owed; the
-//! hub keeps one span for the topic and no record of the member). And when a GET names an id the log no longer
-//! holds. A subscriber that subscribes for the first time asks from now and is not told. A live subscriber's
+//! let go of the last message it was sent is told although nothing else may be missing). A topic whose entry left the
+//! table takes its log's record along, so the hub keeps one such time for all of them (`Topics::released_gone`) and a
+//! new entry starts from it: a subscriber is never left untold, and may be told of a topic that lost nothing. Or when
+//! it asks from a time the answer does not reach back from to a message the hub owed a subscriber whose session ended
+//! while it was behind: after that message was logged and no later than the hub forgot the place (`Topic::forgot`; the
+//! subscriber that was behind asks from before its session ended, so it is told unless its answer covers what it was
+//! owed; the hub keeps one span for the topic and no record of the member). And when a GET names an id the log no
+//! longer holds. A subscriber that subscribes for the first time asks from now and is not told. A live subscriber's
 //! periodic check is not judged: it was pushed everything since it became live, or is behind and told from there.
 //!
 //! A SUB a hub cannot hold (its topic table is full, or the topic has `TABLE_MAX` subscribers) is answered with the
@@ -387,8 +389,7 @@ impl Topics {
         // hub cannot serve in full: the log dropped a message logged since then, or the time lies after a message the
         // hub owed a subscriber whose session ended and before the hub forgot that place, so the answer does not
         // reach back to the message.
-        let short =
-            (changed || replay) && (st.log.as_ref().is_some_and(|l| l.dropped_since(since)) || st.forgot_since(since));
+        let short = (changed || replay) && (st.dropped_since(since) || st.forgot_since(since));
         let mut owed = None;
         if let Some(log) = st.log.as_ref() {
             if replay {
@@ -595,20 +596,20 @@ fn tell_short<H: Host>(
         return;
     }
     let wall = h.wall_ms();
-    match st.log.as_ref().map(HubLog::end) {
-        Some(next) if h.backlogged(peer, scratch.len()) => {
-            st.behind.insert(
-                *peer,
-                Behind {
-                    next,
-                    progress_ms: wall,
-                    held: true,
-                    lost: true,
-                },
-            );
-            lagging.insert(*peer);
-        }
-        _ => st.note_forgot(0, wall),
+    if h.backlogged(peer, scratch.len()) {
+        st.behind.insert(
+            *peer,
+            Behind {
+                // A topic with no log yet starts one at 0.
+                next: st.log.as_ref().map_or(0, HubLog::end),
+                progress_ms: wall,
+                held: true,
+                lost: true,
+            },
+        );
+        lagging.insert(*peer);
+    } else {
+        st.note_forgot(0, wall);
     }
 }
 
