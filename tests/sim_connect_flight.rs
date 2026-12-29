@@ -253,6 +253,27 @@ fn on_a_slow_uplink_each_try_goes_out_on_one_path_rotating_by_try() {
     });
 }
 
+/// A slow uplink sends each try on one path, rotating through the candidates: the one path is never an address the
+/// node has no route for (pinc#804). The second candidate, which the first try takes, is such an address here.
+#[test]
+fn on_a_slow_uplink_the_one_path_of_a_try_is_never_an_address_with_no_route() {
+    big(|| {
+        let (mut w, a, b, _r) = slow_world(75, 300 * MS);
+        w.run(secs(20));
+        assert!(w.client(a).conn.home().is_some());
+        let bh: SocketAddr = "203.0.113.201:4433".parse().unwrap();
+        let v6: SocketAddr = "[2001:db8::2]:4433".parse().unwrap();
+        let t0 = secs(20);
+        w.dial(t0, a, b, vec![bh, v6]);
+        w.run(t0 + secs(10));
+        assert!(
+            w.connected(a).is_some(),
+            "the dial failed with no route to the address its first try chose\n{}",
+            w.dump(a)
+        );
+    });
+}
+
 #[test]
 fn a_direct_first_hub_session_that_came_up_at_once_gets_its_relay_path_two_seconds_after_creation() {
     big(|| {
@@ -534,6 +555,32 @@ fn a_dial_to_a_quiet_peer_whose_direct_path_died_connects_over_its_relay() {
             up,
             "the second dial's handshake was never answered, sent {sent:?}: {}",
             w.dump(a)
+        );
+    });
+}
+
+/// A node with an IPv4 interface dials a peer whose record lists an IPv6 address first (pinc#804): the dial takes the
+/// first candidate the node can route to, the relay path, and its first flight leaves once on it.
+#[test]
+fn a_dial_whose_first_address_is_unroutable_takes_the_next_candidate_and_flies_once() {
+    big(|| {
+        let mut w = World::new(804);
+        let (_, rs) = w.relay(1, relay_ip(10));
+        let a = w.client_public(&client_spec(0xa1, priv_addr(1), &[rs]));
+        let b = w.client_public(&client_spec(0xb1, priv_addr(2), &[rs]));
+        w.run(secs(2));
+        let v6: SocketAddr = "[2001:db8::2]:4433".parse().unwrap();
+        w.dial(secs(2), a, b, vec![v6]);
+        w.run(secs(8));
+        assert!(
+            w.connected(a).is_some(),
+            "the dial failed with no route to the first address\n{}",
+            w.dump(a)
+        );
+        let f = flights(&w, a, secs(2), secs(2) + 10 * MS);
+        assert!(
+            f.len() == 1 && f[0].1,
+            "the flight leaves once, on the relay path: {f:?}"
         );
     });
 }

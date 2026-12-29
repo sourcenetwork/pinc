@@ -107,6 +107,12 @@ pub trait Port {
     fn reach_body(&self, session: SessionId, out: &mut [u8; pinc_core::REACH_BODY_MAX]) -> usize;
     /// The session that accepts datagrams for this connection id, if any.
     fn by_conn_id(&self, cid: &ConnId) -> Option<SessionStats>;
+    /// Whether a dial can leave for `remote` (the node has an interface of its family). A port that cannot tell
+    /// says yes, and a dial to an address it cannot route to is refused by the endpoint instead.
+    fn can_route(&self, remote: &SocketAddr) -> bool {
+        let _ = remote;
+        true
+    }
 }
 
 impl<
@@ -129,6 +135,9 @@ where
     type Src = S;
     fn command(&mut self, now: u64, cmd: Command<'_, S>) -> Result<pinc_core::Reply, CommandError> {
         Endpoint::command(self, now, cmd)
+    }
+    fn can_route(&self, remote: &SocketAddr) -> bool {
+        Endpoint::can_route(self, remote)
     }
     fn stats(&self, session: SessionId) -> Option<SessionStats> {
         match self.query(Query::Stats(session)) {

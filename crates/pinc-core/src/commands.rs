@@ -482,6 +482,13 @@ ep_impl! {
         self.ifaces.iter().flatten().find(|l| l.is_ipv4() == remote.is_ipv4()).copied()
     }
 
+    /// Whether a dial can leave for `remote`: the node has an interface of its address family. The question
+    /// [`Command::Connect`] answers with [`CommandError::NoRoute`], asked without a command.
+    #[must_use]
+    pub fn can_route(&self, remote: &SocketAddr) -> bool {
+        self.route_for(remote).is_some()
+    }
+
     /// The addresses a dial reaches, in order: those of `lead` first, then those of `rest`; only the routable ones,
     /// none twice, at most NP (a connection holds that many paths). A fresh dial, a quiet-parent dial and its
     /// lapse, and the flight paths a dial is sent all choose their addresses here, so each reaches the same set.

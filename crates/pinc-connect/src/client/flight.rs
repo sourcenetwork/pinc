@@ -64,6 +64,33 @@ impl<P: Provider, const R: usize, const PEERS: usize> Connectivity<P, R, PEERS> 
         n
     }
 
+    /// [`candidates_for`](Self::candidates_for) without the paths the endpoint has no route for (an IPv6 address on a
+    /// node with no IPv6 interface): the endpoint refuses a dial to one, so every choice among the candidates (the
+    /// first address of a hub dial, the one path of a thin link, the paths of a quiet-parent probe, the paths of a
+    /// retry) is made among the paths it can take. Asked at each choice, since interfaces come and go.
+    pub(super) fn routable_candidates<E: Port>(
+        &mut self,
+        ep: &E,
+        node: &NodeId,
+        hints: &[SocketAddr],
+        fresh_at: Option<u64>,
+        fwd: bool,
+        out: &mut [Cand; 16],
+    ) -> usize {
+        let n = self.candidates_for(node, hints, fresh_at, fwd, out);
+        let mut kept = 0;
+        for i in 0..n {
+            let Some(c) = out.get(i).copied() else { break };
+            if ep.can_route(&self.to_addr(&c, node))
+                && let Some(d) = out.get_mut(kept)
+            {
+                *d = c;
+                kept += 1;
+            }
+        }
+        kept
+    }
+
     pub(super) fn to_addr(&mut self, c: &Cand, node: &NodeId) -> SocketAddr {
         match c {
             Cand::Udp(a) => *a,
@@ -98,7 +125,7 @@ impl<P: Provider, const R: usize, const PEERS: usize> Connectivity<P, R, PEERS> 
         let nc = if withheld {
             0
         } else {
-            self.candidates_for(&node, hints, Some(now), fwd, &mut cands)
+            self.routable_candidates(&*ep, &node, hints, Some(now), fwd, &mut cands)
         };
         let direct = hub.is_some() && direct_first(true, true, self.shared.restarted, first_dial, self.start);
         let mut chosen = [Cand::Relay(0); 16];
@@ -255,7 +282,7 @@ impl<P: Provider, const R: usize, const PEERS: usize> Connectivity<P, R, PEERS> 
                 continue;
             };
             let mut cands = [Cand::Relay(0); 16];
-            let nc = self.candidates_for(peer, &[], None, s.fwd, &mut cands);
+            let nc = self.routable_candidates(&*ep, peer, &[], None, s.fwd, &mut cands);
             let mut addrs = [self.me_addr_pub(); 16];
             let mut na = 0;
             for c in cands.get(..nc).unwrap_or_default() {
@@ -330,7 +357,7 @@ impl<P: Provider, const R: usize, const PEERS: usize> Connectivity<P, R, PEERS> 
 
     pub(super) fn reselect<E: Port>(&mut self, now: u64, ep: &mut E, s: &mut Sess) {
         let mut cands = [Cand::Relay(0); 16];
-        let mut nc = self.candidates_for(&s.node, &[], None, s.fwd, &mut cands);
+        let mut nc = self.routable_candidates(&*ep, &s.node, &[], None, s.fwd, &mut cands);
         // A peer with no record and no relay is dialed at the address the caller gave: a retry keeps to it.
         if nc == 0
             && let Some(p) = s.primary
