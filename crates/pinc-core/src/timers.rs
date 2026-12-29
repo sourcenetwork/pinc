@@ -49,8 +49,8 @@ pub struct SettleRecord {
     pub direct: bool,
     /// The last send, as handed to the plan.
     pub last_tx: u64,
-    /// The last receive, as handed to the plan.
-    pub last_rx: u64,
+    /// The last send or receive on the active path, as handed to the plan.
+    pub path_last: u64,
     /// The last application data, as handed to the plan.
     pub last_app: u64,
     /// The end of the quiet period.
@@ -189,13 +189,14 @@ ep_impl! {
         let plan = if !conn.is_closed() && conn.is_connected() {
             let direct = !conn.active_is_relay();
             let in_flight = conn.recovery().packets_in_flight() > 0;
+            let path_last = conn.active_path().map_or(0, |p| slot.m.path_tx(p).max(slot.m.path_rx(p)));
             let mut plan = Inputs {
                 role: slot.m.role,
                 dialer: slot.m.client,
                 direct,
                 now,
                 last_tx: slot.m.last_tx,
-                last_rx: slot.m.last_rx,
+                path_last,
                 last_app: slot.m.last_app,
                 quiet_until: self.quiet_until,
                 in_flight,
@@ -224,7 +225,7 @@ ep_impl! {
                     dialer: slot.m.client,
                     direct,
                     last_tx: slot.m.last_tx,
-                    last_rx: slot.m.last_rx,
+                    path_last,
                     last_app: slot.m.last_app,
                     quiet_until: self.quiet_until,
                     in_flight,

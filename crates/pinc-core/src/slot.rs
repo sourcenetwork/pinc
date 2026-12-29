@@ -464,6 +464,11 @@ impl<const NP: usize> Meta<NP> {
         self.paths.iter().flatten().find(|p| p.id == id).map_or(0, |p| p.tx)
     }
 
+    /// When the endpoint last heard on path `id`, 0 for never.
+    pub(crate) fn path_rx(&self, id: PathId) -> u64 {
+        self.paths.iter().flatten().find(|p| p.id == id).map_or(0, |p| p.rx)
+    }
+
     pub(crate) fn stamp(&mut self, id: PathId) -> Option<&mut PathStamp> {
         let i = self
             .paths

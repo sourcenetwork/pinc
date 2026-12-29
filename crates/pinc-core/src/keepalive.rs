@@ -3,12 +3,14 @@
 //! A session is quiet when its role is hub or member (a long-lived session whose traffic is mostly control); any
 //! other session is plain. The schedule, all in nanoseconds of local time:
 //!
-//! - every validated path is pinged 5 s after its last send while the application moved data in the last 20 s;
+//! - every validated path is pinged 5 s after the session's last send (on any path) while the application moved data
+//!   in the last 20 s;
 //! - the active path is also pinged after 60 s without a send on the dialing side of a quiet session, 70 s on the
 //!   accepting side (so only the dialer's ping flows), and 40 s on a plain session; a plain session stops this 90 s
 //!   after the application's last data and is left to lapse at the idle timeout;
-//! - the dialing side of a quiet session pings an active direct path that neither sent nor heard for 14 s while the
-//!   application moved data in the last 120 s;
+//! - the dialing side of a quiet session pings an active direct path that itself neither sent nor heard for 14 s while
+//!   the application moved data in the last 120 s (a send on a standby path does not count: the transport gives the
+//!   direct path up after 15 s without a packet on it);
 //! - after a resume, no ping at all is sent until 10 s have passed, unless something is in flight.
 //!
 //! A late-start rule defers the first path MTU probe of a quiet session by 3 s when the node's first dial came after
@@ -72,8 +74,8 @@ pub struct Inputs {
     pub now: u64,
     /// When the last datagram left on any path.
     pub last_tx: u64,
-    /// When the last datagram arrived on the active path.
-    pub last_rx: u64,
+    /// When the active path last sent or heard a datagram.
+    pub path_last: u64,
     /// When the application last moved data.
     pub last_app: u64,
     /// No ping before this time unless something is in flight.
@@ -140,7 +142,7 @@ impl Inputs {
 
         // A silent direct path of a quiet dialing session.
         if self.role.quiet() && self.dialer && self.direct {
-            let due = after(self.last_rx.max(self.last_tx).saturating_add(DIRECT_SILENCE));
+            let due = after(self.path_last.saturating_add(DIRECT_SILENCE));
             if due < self.last_app.saturating_add(HOLD_WINDOW) {
                 ping = earliest(ping, due);
             }
@@ -172,7 +174,7 @@ mod tests {
             direct: true,
             now: 100 * S,
             last_tx: 100 * S,
-            last_rx: 100 * S,
+            path_last: 100 * S,
             last_app: 100 * S,
             quiet_until: 0,
             in_flight: false,
@@ -192,7 +194,7 @@ mod tests {
             let mut i = base(role, dialer);
             i.now = 130 * S;
             i.last_tx = 130 * S;
-            i.last_rx = 130 * S;
+            i.path_last = 130 * S;
             i.plan().ping_at
         };
         assert_eq!(at(Role::Other, true), Some(130 * S + 40 * S));
@@ -206,7 +208,7 @@ mod tests {
         let mut i = base(Role::Other, true);
         i.now = 195 * S;
         i.last_tx = 190 * S;
-        i.last_rx = 190 * S;
+        i.path_last = 190 * S;
         assert_eq!(i.plan().ping_at, None);
         i.role = Role::Hub;
         i.dialer = false;
@@ -218,17 +220,29 @@ mod tests {
         let mut i = base(Role::Hub, true);
         i.now = 150 * S;
         i.last_tx = 140 * S;
-        i.last_rx = 140 * S;
+        i.path_last = 140 * S;
         assert_eq!(i.plan().ping_at, Some(154 * S));
         i.now = 230 * S;
         i.last_tx = 230 * S;
-        i.last_rx = 230 * S;
+        i.path_last = 230 * S;
         assert_eq!(i.plan().ping_at, Some(290 * S));
         i.direct = false;
         i.now = 150 * S;
         i.last_tx = 140 * S;
-        i.last_rx = 140 * S;
+        i.path_last = 140 * S;
         assert_eq!(i.plan().ping_at, Some(200 * S));
+    }
+
+    #[test]
+    fn a_send_on_a_standby_path_does_not_postpone_the_ping_of_the_direct_path() {
+        // The direct path last carried a datagram at 126 s and the transport gives it up at 141 s; a ping sent on the
+        // relay path at 130 s must not move the direct path's own ping (140 s) to 144 s.
+        let mut i = base(Role::Hub, true);
+        i.now = 130 * S;
+        i.last_app = 110 * S;
+        i.last_tx = 130 * S;
+        i.path_last = 126 * S;
+        assert_eq!(i.plan().ping_at, Some(140 * S));
     }
 
     #[test]

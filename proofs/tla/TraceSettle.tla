@@ -36,7 +36,7 @@ Op(l) == IF l = <<>> THEN None ELSE Some(Lm(l))
 MinOp(a, b) == IF ~b.some THEN a ELSE IF ~a.some THEN b ELSE Some(N!Min(a.v, b.v))
 
 In(ev) == [role |-> ev.role, dialer |-> ev.dialer, direct |-> ev.direct, now |-> Lm(ev.now), tx |-> Lm(ev.tx),
-           rx |-> Lm(ev.rx), app |-> Lm(ev.app), qu |-> Lm(ev.qu), flight |-> ev.flight]
+           pl |-> Lm(ev.pl), app |-> Lm(ev.app), qu |-> Lm(ev.qu), flight |-> ev.flight]
 
 \* the interval the plan p asks of the connection
 Interval(ev, p) == IF ev.pulse \/ ~p.ping.some THEN None ELSE Some(N!SatSub(p.ping.v, Lm(ev.tx)))

@@ -7,7 +7,7 @@ import Pinc.CoreKeepalive
 What the model proves about `Inputs::plan`, for any role and side, any path kind and any times (nanoseconds, the
 additions of the code saturating at `u64::MAX`):
 
-- a ping is never due before `now`, nor before 5 s after the last send (`ping_ge_now`, `ping_ge_tx`); the active path
+- a ping is never due before `now`, nor before 5 s after the last send (`ping_ge_now`, `ping_ge_tx_unwatched`; a watched direct path is timed from its own last packet, `ping_ge_tx`); the active path
   of a session that is not watching a direct path and has no standby window open is not pinged before its idle
   interval after the last send (`ping_floor_role`); right after a resume nothing is due before the quiet period ends
   (`ping_held`), and when it does not apply the plan is the plan without it (`resume_inert`);
@@ -17,7 +17,7 @@ additions of the code saturating at `u64::MAX`):
 - every schedule has its ceiling: the standby path 5 s after the last send while data moved in the last 20 s
   (`standby_ceiling`), the active path after the idle interval for a quiet session always (`quiet_some`,
   `quiet_ceiling`) and for a plain one while its 90 s window is open (`plain_ceiling`), the silent direct path of a
-  quiet dialing session 14 s after the last send or receive while data moved in the last 120 s (`direct_ceiling`);
+  quiet dialing session 14 s after the active path's own last packet while data moved in the last 120 s (`direct_ceiling`);
   each ceiling is raised to the end of the quiet period only while that period holds the ping back;
 - a plain session with no data for 90 s is not pinged at all (`plain_stops`);
 - the idle intervals are below the idle timeout and ordered dialer before acceptor (`keep_lt_timeout`,
@@ -159,19 +159,28 @@ theorem ping_ge_now (x : Inputs) (p : Nat) (h : (plan x).ping = some p) : x.now 
   · unfold idleDue after; omega
   · intro _; unfold directDue after; omega
 
-/-- A ping is never due before 5 s after the last send. -/
-theorem ping_ge_tx (x : Inputs) (p : Nat) (h : (plan x).ping = some p) : satAdd x.lastTx pathKeep ≤ p := by
+/-- A ping is never due before 5 s after the last send, unless it is the ping of a silent direct path, which is timed
+from that path's own last packet whatever was sent on another path: then it is not due before 14 s after it. -/
+theorem ping_ge_tx (x : Inputs) (p : Nat) (h : (plan x).ping = some p) :
+    min (satAdd x.lastTx pathKeep) (satAdd x.pathLast directSilence) ≤ p := by
+  refine ping_lb (L := min (satAdd x.lastTx pathKeep) (satAdd x.pathLast directSilence)) x ?_ ?_ ?_ p h
+  · intro d hd
+    unfold standbyDue at hd; split at hd <;> simp at hd; omega
+  · unfold idleDue after
+    have := satAdd_mono_r x.lastTx (idleKeep_ge x)
+    omega
+  · intro _; unfold directDue after; omega
+
+/-- Without a silent direct path to watch, a ping is never due before 5 s after the last send. -/
+theorem ping_ge_tx_unwatched (x : Inputs) (hw : watchDirect x = false) (p : Nat) (h : (plan x).ping = some p) :
+    satAdd x.lastTx pathKeep ≤ p := by
   refine ping_lb (L := satAdd x.lastTx pathKeep) x ?_ ?_ ?_ p h
   · intro d hd
     unfold standbyDue at hd; split at hd <;> simp at hd; omega
   · unfold idleDue after
     have := satAdd_mono_r x.lastTx (idleKeep_ge x)
     omega
-  · intro _
-    unfold directDue after
-    have h1 : satAdd x.lastTx pathKeep ≤ satAdd (max x.lastRx x.lastTx) directSilence := by
-      unfold satAdd pathKeep directSilence sec; omega
-    omega
+  · intro h'; simp [hw] at h'
 
 /-- Without a standby window and without a silent direct path to watch, the active path is not pinged before its
 idle interval after the last send. -/
@@ -252,7 +261,7 @@ theorem plain_ceiling (x : Inputs) (hw : idleDue x < satAdd x.lastApp idleDrop) 
   have h3 : Ub (idleDue x) (p3 x) := ub_p3_p2 x (ub_p2_idle x (by simp [hw]))
   exact ⟨fun hh => ub_p4_free x hh h3, ub_p4 x h3⟩
 
-/-- The silent direct path of a quiet dialing session is pinged 14 s after the last send or receive, while data
+/-- The silent direct path of a quiet dialing session is pinged 14 s after the active path's own last packet, while data
 moved in the last 120 s. -/
 theorem direct_ceiling (x : Inputs) (hd : watchDirect x = true) (hw : directDue x < satAdd x.lastApp holdWindow) :
     (held x = false → Ub (directDue x) (plan x).ping) ∧ Ub (max x.quietUntil (directDue x)) (plan x).ping := by
@@ -328,6 +337,7 @@ theorem sent_before_peer_idle (x : Inputs) (hq : x.role.quiet = true) (hh : held
 
 #audit_axioms Pinc.CoreKeepalive.ping_ge_now
 #audit_axioms Pinc.CoreKeepalive.ping_ge_tx
+#audit_axioms Pinc.CoreKeepalive.ping_ge_tx_unwatched
 #audit_axioms Pinc.CoreKeepalive.ping_floor_role
 #audit_axioms Pinc.CoreKeepalive.ping_held
 #audit_axioms Pinc.CoreKeepalive.resume_inert

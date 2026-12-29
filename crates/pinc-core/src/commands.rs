@@ -277,6 +277,16 @@ ep_impl! {
                     } else {
                         s.m.last_rx = now;
                     }
+                    // A carrier ping is traffic on the path the session runs on, as a datagram on it would be.
+                    if let Some(p) = s.conn.as_ref().and_then(pinc_transport::conn::Connection::active_path)
+                        && let Some(st) = s.m.stamp(p)
+                    {
+                        if sent {
+                            st.tx = now;
+                        } else {
+                            st.rx = now;
+                        }
+                    }
                     if let Some(c) = s.conn.as_mut() {
                         c.pulse(now, sent);
                     }
