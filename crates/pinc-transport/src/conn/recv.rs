@@ -436,6 +436,8 @@ conn_impl! {
                 self.violation(now, code::INTERNAL);
                 return Err(Drop::Closed);
             }
+            // The peer holds the new keys, so it has the answer: the roll's bodies have done their job.
+            self.keys.settle_bodies(&mut self.pool);
         }
         // A 1-RTT packet authenticated: the early keys have done their job, and a resumed server may let go of the
         // Reply it kept for a repeated Hello.

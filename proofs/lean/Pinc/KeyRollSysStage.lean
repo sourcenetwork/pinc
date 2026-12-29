@@ -182,7 +182,7 @@ theorem inv_stage {P : Params} {S : Sys} {n : Bool} (h : Inv P S) {p : Pkt} (hp 
     (hdep : p.sec.depth = (S.nd n).cur.g ∨ p.sec.depth + 1 = (S.nd n).cur.g) :
     Inv P { (S.setNode n ((S.nd n).staged ((S.nd n).roll.answeredWith m.share
         (answerTo n (S.nd n).ctr (S.nd n).npn m.share b))
-        (answerTo n (S.nd n).ctr (S.nd n).npn m.share b) ((T.bound (.id m.share) (Dh (atomOf n (S.nd n).ctr) b))) m.share p.sec.depth)) with
+        (answerTo n (S.nd n).ctr (S.nd n).npn m.share b) ((T.bound (.id m.share) (Exch (atomOf n (S.nd n).ctr) b))) m.share p.sec.depth)) with
         stl := ⟨n, answerTo n (S.nd n).ctr (S.nd n).npn m.share b, (S.nd n).ders.length⟩ :: S.stl } := by
   have hnx : (S.nd n).nxt = none := gated_nodup P _ m hm hn hg
   have cn := (h.node n).cn
@@ -205,22 +205,22 @@ theorem inv_stage {P : Params} {S : Sys} {n : Bool} (h : Inv P S) {p : Pkt} (hp 
   have ans_to : (answerTo n (S.nd n).ctr (S.nd n).npn m.share b).to = .id m.share := rfl
   have ans_ans : (answerTo n (S.nd n).ctr (S.nd n).npn m.share b).answer = true := rfl
   have ans_spn : (answerTo n (S.nd n).ctr (S.nd n).npn m.share b).spn = (S.nd n).npn := rfl
-  have ans_gdh : (answerTo n (S.nd n).ctr (S.nd n).npn m.share b).gdh = (T.bound (.id m.share) (Dh (atomOf n (S.nd n).ctr) b)) := rfl
+  have ans_gdh : (answerTo n (S.nd n).ctr (S.nd n).npn m.share b).gdh = (T.bound (.id m.share) (Exch (atomOf n (S.nd n).ctr) b)) := rfl
   generalize hA : answerTo n (S.nd n).ctr (S.nd n).npn m.share b = ans at *
-  generalize hs' : (S.nd n).staged ((S.nd n).roll.answeredWith m.share ans) ans ((T.bound (.id m.share) (Dh (atomOf n (S.nd n).ctr) b))) m.share
+  generalize hs' : (S.nd n).staged ((S.nd n).roll.answeredWith m.share ans) ans ((T.bound (.id m.share) (Exch (atomOf n (S.nd n).ctr) b))) m.share
     p.sec.depth = s' at hnn ⊢
   have fr := fun m' => Sys.setNode_cases S n m' s'
   have hsame : (S.setNode n s').nd n = s' := Sys.setNode_same _ _ _
   have hne : ∀ m', m' ≠ n → (S.setNode n s').nd m' = S.nd m' := fun m' hm' => Sys.setNode_ne S n m' _ hm'
   have hnY : (S.setNode n s').nd (!n) = S.nd (!n) := Sys.setNode_not S n s'
   have s'ctr : s'.ctr = (S.nd n).ctr + 1 := by rw [← hs']; rfl
-  have s'ders : s'.ders = (S.nd n).ders ++ [⟨true, m.share, (T.bound (.id m.share) (Dh (atomOf n (S.nd n).ctr) b)), p.sec.depth⟩] := by
+  have s'ders : s'.ders = (S.nd n).ders ++ [⟨true, m.share, (T.bound (.id m.share) (Exch (atomOf n (S.nd n).ctr) b)), p.sec.depth⟩] := by
     rw [← hs']; rfl
   have s'roll : s'.roll = (S.nd n).roll.answeredWith m.share ans := by rw [← hs']; rfl
   have s'sk : s'.sk = (S.nd n).sk := by rw [← hs']; rfl
   have s'cur : s'.cur = (S.nd n).cur := by rw [← hs']; rfl
   have s'nxt : s'.nxt.isSome = true := by rw [← hs']; rfl
-  have s'nxt' : s'.nxt = some ⟨PK.new (.roll (S.nd n).cur.sec ((T.bound (.id m.share) (Dh (atomOf n (S.nd n).ctr) b)))) ((S.nd n).cur.g + 1), 0⟩ := by
+  have s'nxt' : s'.nxt = some ⟨PK.new (.roll (S.nd n).cur.sec ((T.bound (.id m.share) (Exch (atomOf n (S.nd n).ctr) b)))) ((S.nd n).cur.g + 1), 0⟩ := by
     rw [← hs']; rfl
   have s'las : s'.lastAns = (S.nd n).lastAns := by rw [← hs']; rfl
   have s'out : s'.out = some ans := by rw [← hs']; rfl
@@ -324,7 +324,7 @@ theorem inv_stage {P : Params} {S : Sys} {n : Bool} (h : Inv P S) {p : Pkt} (hp 
           rw [hsrc] at hj
           rw [← hjd] at hj
           exact hj
-        · simp [List.getElem?_eq_none (show [(⟨true, m.share, (T.bound (.id m.share) (Dh (atomOf m' (S.nd m').ctr) b)), p.sec.depth⟩ : Der)].length ≤
+        · simp [List.getElem?_eq_none (show [(⟨true, m.share, (T.bound (.id m.share) (Exch (atomOf m' (S.nd m').ctr) b)), p.sec.depth⟩ : Der)].length ≤
             q - (S.nd m').ders.length by simp; omega)] at he
   case stlOK =>
     intro c' hc'
@@ -420,7 +420,7 @@ theorem inv_stage {P : Params} {S : Sys} {n : Bool} (h : Inv P S) {p : Pkt} (hp 
           List.IsPrefix.eq_of_length hh (by omega)
         rw [e]; exact List.prefix_refl _
     obtain ⟨t, ht⟩ := hpre
-    exact ⟨t ++ [Der.core ⟨true, m.share, (T.bound (.id m.share) (Dh (atomOf n (S.nd n).ctr) b)), p.sec.depth⟩], by
+    exact ⟨t ++ [Der.core ⟨true, m.share, (T.bound (.id m.share) (Exch (atomOf n (S.nd n).ctr) b)), p.sec.depth⟩], by
       rw [List.map_append, ← ht, List.append_assoc]; rfl⟩
   case qq =>
     intro m' rq' hrq' c' hc' hcn' hto'

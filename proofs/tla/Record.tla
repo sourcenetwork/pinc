@@ -17,7 +17,7 @@
 (*                                                                         *)
 (* Keys are the symbolic roll chain, not a definition of distinctness:     *)
 (*   Sec(0) = <<"base", b>>, Sec(g+1) = <<"roll", Sec(g), <<"dh", d>>>>   *)
-(* for the Diffie-Hellman value d the caller offers, so two generations   *)
+(* for the fresh value d the caller offers, so two generations            *)
 (* have different secrets as a structural fact TLC checks (a perfect-     *)
 (* primitive model: the packet key and the IV are functions of the        *)
 (* secret, the nonce is the term <<secret, pn>>). The header key belongs  *)
@@ -70,7 +70,7 @@ OpenOp(k, pn, valid) ==
     ELSE IF valid THEN [k |-> k, err |-> "ok"]
     ELSE [k |-> [k EXCEPT !.failed = Inc(@)], err |-> "authentication"]
 
-(* PacketKey::rolled with the Diffie-Hellman value d *)
+(* PacketKey::rolled with the fresh value d *)
 RollOp(k, d) ==
     IF k.gen >= MaxGen THEN [k |-> k, err |-> "exhausted"]
     ELSE [k |-> [k EXCEPT !.sec = <<"roll", @, <<"dh", d>>>>, !.gen = @ + 1, !.sealed = 0, !.failed = 0, !.last = -1],

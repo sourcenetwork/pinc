@@ -160,7 +160,7 @@ the key-roll label and the empty context. -/
 def rollInput {α γ : Type} (ext : α → α → γ) (secret dh : α) : Input γ (List Nat) :=
   ⟨ext secret dh, Purpose.keyRoll.label, []⟩
 
-/-- Two rolls share an input only when the extraction input (the old secret and the fresh Diffie-Hellman value) is
+/-- Two rolls share an input only when the extraction input (the old secret and the fresh value of the exchange) is
 the same, if the extraction is injective (a hypothesis about the keyed hash, never a postulate). -/
 theorem rollInput_injective {α γ : Type} {ext : α → α → γ} (hext : ∀ a b c d, ext a b = ext c d → a = c ∧ b = d)
     {s s' d d' : α} (h : rollInput ext s d = rollInput ext s' d') : s = s' ∧ d = d' := by

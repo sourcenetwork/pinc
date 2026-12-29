@@ -9,11 +9,22 @@
 use alloc::vec::Vec;
 
 use pinc_crypto::Provider;
-use pinc_security::Rekey;
+use pinc_security::RollMessage;
 
 use super::Sel;
 use crate::conn::Connection;
 use crate::stream::StreamSource;
+
+/// A REKEY message as a packet carried it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Note {
+    /// The request or the answer.
+    pub message: RollMessage,
+    /// Whether the packet carried its second half.
+    pub second: bool,
+    /// On receipt: whether the connection acted on the message (it held both halves then, or knew the request).
+    pub whole: bool,
+}
 
 /// The receive key a packet was opened with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +68,7 @@ pub enum KeyEvent {
         /// The fingerprint of the sealing key.
         key: u64,
         /// The REKEY message the packet carries.
-        rekey: Option<Rekey>,
+        rekey: Option<Note>,
     },
     /// A 1-RTT packet arrived.
     Received {
@@ -77,8 +88,8 @@ pub enum KeyEvent {
         dup: bool,
         /// Whether the packet promoted the staged key.
         promoted: bool,
-        /// The REKEY message the packet carried and the connection acted on.
-        rekey: Option<Rekey>,
+        /// The REKEY message the packet carried.
+        rekey: Option<Note>,
     },
     /// A lost answer was queued again.
     AnswerRequeued,
@@ -110,15 +121,15 @@ pub struct KeysView {
     /// Whether the roll machine is idle.
     pub idle: bool,
     /// The request waiting for its answer.
-    pub pending: Option<Rekey>,
-    /// The share of the last request answered and the answer given.
-    pub last: Option<([u8; 32], Rekey)>,
+    pub pending: Option<RollMessage>,
+    /// The answer to the last request answered.
+    pub last: Option<RollMessage>,
     /// Completed rolls.
     pub rolls: u64,
     /// The REKEY message waiting for a packet.
-    pub out: Option<Rekey>,
+    pub out: Option<RollMessage>,
     /// The last answer sent.
-    pub last_answer: Option<Rekey>,
+    pub last_answer: Option<RollMessage>,
     /// When the pending request last went out.
     pub request_at: Option<u64>,
 }
@@ -130,8 +141,8 @@ pub(crate) struct Recorder {
     /// still allocates nothing per packet.
     pub(crate) on: bool,
     pub(crate) log: Vec<(KeyEvent, Option<KeysView>)>,
-    pub(crate) tx: Option<Rekey>,
-    pub(crate) rx: Option<Rekey>,
+    pub(crate) tx: Option<Note>,
+    pub(crate) rx: Option<Note>,
 }
 
 impl Recorder {
@@ -181,8 +192,8 @@ conn_impl! {
     }
 
     /// Note the REKEY message put in the packet being built.
-    pub(in crate::conn) fn trace_tx(&mut self, rekey: Rekey) {
-        self.keys.rec.tx = Some(rekey);
+    pub(in crate::conn) fn trace_tx(&mut self, message: RollMessage, second: bool) {
+        self.keys.rec.tx = Some(Note { message, second, whole: false });
     }
 
     /// Note a sealed 1-RTT packet `pn` with the message it carries.

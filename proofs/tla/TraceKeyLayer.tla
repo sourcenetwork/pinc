@@ -20,10 +20,14 @@
 (* the state before it: BeginOp (roll_tick), SendOp (a packet sealed, with *)
 (* the polled REKEY message), DeliverOp (RecvKeys, the packet number set,  *)
 (* RekeyRx), RequeueAns and RequestLostOp (loss detection); the state the  *)
-(* model computes must be the state recorded. Keys, shares and echoes are  *)
+(* model computes must be the state recorded. A REKEY message goes in two  *)
+(* halves, one in a packet: which half a packet carries is recorded, the   *)
+(* checker keeps what each side holds of the message that arrives with     *)
+(* Take of RekeyParts.tla, and the connection must say the message is      *)
+(* whole (and act on it) exactly when Take does. Keys, shares and echoes are  *)
 (* ids (one per distinct value of a run); the checker keeps one bijection  *)
 (* between ids and the symbolic terms of the model (a key is Base or       *)
-(* RollSec of the Diffie-Hellman values the roll machines computed, a      *)
+(* RollSec of the values the roll machines computed, a      *)
 (* share is Pub of an atom, an echo is RId of a share). So a packet opens, *)
 (* is dropped, or is held under the previous key exactly when the terms    *)
 (* say it does.                                                            *)
@@ -39,6 +43,9 @@ vars == <<i, rs>>
 KR == INSTANCE KeyRoll WITH PTO <- 1, MaxTime <- 1, Cap0 <- 1, Cap1 <- 1, MaxPn <- 1, Sat <- 100000,
                             ForgeOn <- TRUE,
                             nd <- 0, net <- 0, now <- 0, slog <- 0, ev <- 0, comp <- 0
+
+RP == INSTANCE RekeyParts WITH Msgs <- {}, MaxGot <- 0, MATCH <- TRUE, FORGET <- TRUE,
+                               parts <- 0, body <- 0, acted <- 0, fresh <- 0, got <- 0
 
 Trace == ndJsonDeserialize(IOEnv.PINC_TRACE_DIR \o "/keylayer.ndjson")
 
@@ -93,7 +100,7 @@ MsgOf(om, k, sh, to, spn) ==
     ELSE IF k = 1 THEN KR!Req(TermOf(om, sh))
     ELSE KR!Ans(TermOf(om, sh), spn, TermOf(om, to), KR!NONE)
 
-Init == i = 1 /\ rs = [run |-> 0, nd |-> <<>>, om |-> {}]
+Init == i = 1 /\ rs = [run |-> 0, nd |-> <<>>, om |-> {}, parts |-> <<>>]
 
 NodeId(n) == Ev.n
 
@@ -107,7 +114,7 @@ InitEv ==
     IN /\ Ev.op = "init" /\ rs.run = 0
        /\ ViewShape(n0, v0) /\ ViewShape(n1, v1)
        /\ BijOK({}, p0 \cup p1)
-       /\ rs' = [run |-> Ev.run, nd |-> <<n0, n1>>, om |-> p0 \cup p1]
+       /\ rs' = [run |-> Ev.run, nd |-> <<n0, n1>>, om |-> p0 \cup p1, parts |-> <<RP!NONE, RP!NONE>>]
 
 BeginEv ==
     LET n == Ev.n s == rs.nd[n + 1]
@@ -117,8 +124,12 @@ BeginEv ==
        /\ ViewOK(rs.om, s2, Ev.v, {})
        /\ rs' = [rs EXCEPT !.nd[n + 1] = s2, !.om = @ \cup ViewPairs(s2, Ev.v)]
 
+(* The model sends a message at its first half. The second half leaves alone, in the packet after: for the model that
+   is the message lost and sent again at once. *)
 SendEv ==
-    LET n == Ev.n s0 == rs.nd[n + 1]
+    LET n == Ev.n
+        s == rs.nd[n + 1]
+        s0 == IF Ev.mhalf = 0 THEN s ELSE IF Ev.mk = 2 THEN KR!RequeueAns(s) ELSE KR!RequestLostOp(s)
         o == KR!SendOp(s0, Ev.now, Ev.pto, Ev.mk # 0, n)
         pl == o.p.pl
         extra == {<<o.p.sec, Ev.key>>} \cup MsgPairs(pl, Ev.mk, Ev.msh, Ev.mto)
@@ -134,17 +145,27 @@ RecvEv ==
     LET n == Ev.n s0 == rs.nd[n + 1]
         m == MsgOf(rs.om, Ev.mk, Ev.msh, Ev.mto, Ev.mspn)
         p == [from |-> 1 - n, ph |-> Ev.ph, pn |-> Ev.pn, sec |-> TermOf(rs.om, Ev.key), pl |-> m]
-        o == KR!DeliverOp(s0, p, Ev.forged, Ev.now, Ev.pto, n)
+        \* the node after the keys layer: what it wants of the message is judged there
+        k == KR!DeliverOp(s0, p, Ev.forged, FALSE, Ev.now, Ev.pto, n)
+        \* a half is looked at when its packet opened, is new and is no late copy of a settled roll
+        looks == Ev.mk # 0 /\ k.proc /\ KR!Acts(m, k.k.sel)
+        again == looks /\ KR!IsDupMsg(k.s, m)       \* one half of a repeated request is enough
+        keeps == looks /\ ~again /\ KR!Wants(k.s, m)
+        t == RP!Take(rs.parts[n + 1], m, Ev.mhalf + 1)
+        whole == again \/ (keeps /\ t.whole)
+        o == KR!DeliverOp(s0, p, Ev.forged, whole, Ev.now, Ev.pto, n)
     IN /\ Ev.op = "recv" /\ Ev.run = rs.run
        /\ Bound(rs.om, Ev.key)
        /\ (Ev.mk # 0 => Bound(rs.om, Ev.msh))
        /\ (Ev.mk = 2 => Bound(rs.om, Ev.mto))
+       /\ Ev.whole = whole
        /\ Ev.slot = SelCode(o.k.sel)
        /\ Ev.opened = o.k.acc
        /\ Ev.dup = (o.k.acc /\ ~o.proc)
        /\ Ev.promoted = (o.k.acc /\ o.k.sel = "next")
        /\ ViewOK(rs.om, o.s, Ev.v, {})
-       /\ rs' = [rs EXCEPT !.nd[n + 1] = o.s, !.om = @ \cup ViewPairs(o.s, Ev.v)]
+       /\ rs' = [rs EXCEPT !.nd[n + 1] = o.s, !.om = @ \cup ViewPairs(o.s, Ev.v),
+                           !.parts[n + 1] = IF keeps THEN t.parts ELSE @]
 
 RequeueEv ==
     /\ Ev.op = "requeue" /\ Ev.run = rs.run
@@ -156,7 +177,7 @@ RlostEv ==
 
 EndEv ==
     /\ Ev.op = "end" /\ Ev.run = rs.run
-    /\ rs' = [run |-> 0, nd |-> <<>>, om |-> {}]
+    /\ rs' = [run |-> 0, nd |-> <<>>, om |-> {}, parts |-> <<>>]
 
 Step ==
     /\ i <= Len(Trace)

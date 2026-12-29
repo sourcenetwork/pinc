@@ -11,9 +11,9 @@
     unreachable_pub
 )]
 
-use pinc_crypto::{Aead, Drbg, Provider, Secret, Software};
-use pinc_security::keyroll::{MAX_KEY_AGE_NS, MAX_REKEY_LEN, due, request_id};
-use pinc_security::{Env, Failure, Limits, PacketKey, Rekey, Roll, roll_secret};
+use pinc_crypto::{Aead, Drbg, Provider, Secret, Software, Transcript, extract};
+use pinc_security::keyroll::{ANSWER_LEN, ID_LEN, MAX_KEY_AGE_NS, MAX_REKEY_LEN, REQUEST_LEN, due, request_id};
+use pinc_security::{Env, Failure, Limits, PacketKey, Rekey, Roll, RollMessage, roll_secret};
 
 fn env<'a>(p: &'a Software, drbg: &'a mut Drbg) -> Env<'a, Software> {
     Env {
@@ -23,240 +23,313 @@ fn env<'a>(p: &'a Software, drbg: &'a mut Drbg) -> Env<'a, Software> {
     }
 }
 
-/// One roll between two machines; returns each side's Diffie-Hellman value and the answer's switch number.
-fn exchange(dialer: &mut Roll, acceptor: &mut Roll, switch_pn: u64) -> (Secret<32>, Secret<32>, Rekey) {
-    let p = Software;
-    let (mut da, mut db) = (Drbg::new(&[1; 32]), Drbg::new(&[2; 32]));
-    let request = dialer.start(&mut env(&p, &mut da)).unwrap();
-    let answered = acceptor.on_request(&mut env(&p, &mut db), &request, switch_pn).unwrap();
-    let theirs = answered.dh.unwrap();
-    let done = dialer.on_answer(&env(&p, &mut da), &answered.answer).unwrap();
-    assert_eq!(done.peer_switch_pn, switch_pn);
-    (done.dh, theirs, answered.answer)
+/// One side of a roll: its machine, its generator, and the public bodies it wrote.
+struct Side {
+    roll: Roll,
+    drbg: Drbg,
+    request: [u8; REQUEST_LEN],
+    answer: [u8; ANSWER_LEN],
+}
+
+impl Side {
+    fn new(dialer: bool) -> Self {
+        Self::seeded(dialer, if dialer { 1 } else { 2 })
+    }
+
+    fn seeded(dialer: bool, seed: u8) -> Self {
+        Self {
+            roll: Roll::new(dialer),
+            drbg: Drbg::new(&[seed; 32]),
+            request: [0; REQUEST_LEN],
+            answer: [0; ANSWER_LEN],
+        }
+    }
+
+    fn ask(&mut self) -> Result<RollMessage, Failure> {
+        self.roll.start(&mut env(&Software, &mut self.drbg), &mut self.request)
+    }
+
+    /// Answer `request` with public body `asked`: the answer, and the value to roll with if the request is new.
+    fn reply(
+        &mut self,
+        request: &RollMessage,
+        asked: &[u8; REQUEST_LEN],
+        switch_pn: u64,
+    ) -> Result<(RollMessage, Option<Secret<32>>), Failure> {
+        let mut env = env(&Software, &mut self.drbg);
+        let done = self
+            .roll
+            .on_request(&mut env, request, asked, switch_pn, &mut self.answer)?;
+        Ok((done.answer, done.fresh))
+    }
+
+    /// Take `answer` with public body `body`: the value to roll with and the peer's switch number.
+    fn finish(&mut self, answer: &RollMessage, body: &[u8; ANSWER_LEN]) -> Result<(Secret<32>, u64), Failure> {
+        let env = env(&Software, &mut self.drbg);
+        let done = self.roll.on_answer(&env, answer, &self.request, body)?;
+        Ok((done.fresh, done.peer_switch_pn))
+    }
+}
+
+/// One roll that `a` asks for; returns each side's value and the answer.
+fn exchange(a: &mut Side, b: &mut Side, switch_pn: u64) -> (Secret<32>, Secret<32>, RollMessage) {
+    let request = a.ask().unwrap();
+    let (answer, theirs) = b.reply(&request, &a.request, switch_pn).unwrap();
+    let (ours, peer_switch_pn) = a.finish(&answer, &b.answer).unwrap();
+    assert_eq!(peer_switch_pn, switch_pn);
+    (ours, theirs.unwrap(), answer)
 }
 
 #[test]
-fn rekey_bodies_encode_and_decode_exactly() {
-    let req = Rekey {
+fn rekey_messages_encode_and_decode_exactly() {
+    let request = RollMessage {
         answer: false,
-        share: [7; 32],
-        echo: [0; 8],
+        id: [3; ID_LEN],
         switch_pn: 0,
     };
-    let ans = Rekey {
+    let answer = RollMessage {
         answer: true,
-        share: [9; 32],
-        echo: [3; 8],
+        id: [3; ID_LEN],
         switch_pn: 1 << 40,
     };
+    let mut body = [7u8; REQUEST_LEN];
+    body[REQUEST_LEN / 2..].fill(8);
     let mut buf = [0u8; MAX_REKEY_LEN];
-    let n = req.encode(&mut buf).unwrap();
-    assert_eq!((n, buf[0]), (33, 0));
-    assert_eq!(Rekey::decode(&buf[..n]).unwrap(), req);
-    let n = ans.encode(&mut buf).unwrap();
-    assert_eq!((n, buf[0]), (1 + 32 + 8 + 6, 1), "2^40 takes six varint bytes");
-    assert_eq!(Rekey::decode(&buf[..n]).unwrap(), ans);
-    assert!(MAX_REKEY_LEN >= n);
-    // Strict: trailing bytes, short bodies, unknown kinds, and a number over 2^63 are refused.
-    let n = ans.encode(&mut buf).unwrap();
-    assert!(Rekey::decode(&buf[..n - 1]).is_err());
-    assert!(Rekey::decode(&buf[..=n]).is_err());
+    for (message, second, kind, len) in [
+        (request, false, 2, 1 + 8 + 608),
+        (request, true, 3, 1 + 8 + 608),
+        (answer, false, 4, 1 + 8 + 6 + 560),
+        (answer, true, 5, 1 + 8 + 6 + 560),
+    ] {
+        let rekey = message.half(second, &body).unwrap();
+        let n = rekey.encode(&mut buf).unwrap();
+        assert_eq!((buf[0], n), (kind, len), "2^40 takes six varint bytes");
+        assert_eq!((n, &buf[1..9]), (rekey.encoded_len(), &[3u8; 8][..]));
+        assert!(n <= MAX_REKEY_LEN);
+        assert_eq!(Rekey::decode(&buf[..n]).unwrap(), rekey);
+        // Strict: a trailing byte, a short message and a short buffer are refused.
+        assert!(Rekey::decode(&buf[..n - 1]).is_err());
+        let longer = [&buf[..n], &[0]].concat();
+        assert!(Rekey::decode(&longer).is_err());
+        assert!(rekey.encode(&mut [0u8; 200]).is_err());
+        // The two kinds of the roll without ML-KEM (0 and 1), and kinds nobody knows.
+        for kind in [0u8, 1, 6, 255] {
+            let mut other = buf;
+            other[0] = kind;
+            assert!(Rekey::decode(&other[..n]).is_err(), "kind {kind}");
+        }
+    }
     assert!(Rekey::decode(&[]).is_err());
-    let mut kind = buf;
-    kind[0] = 2;
-    assert!(Rekey::decode(&kind[..n]).is_err());
-    let mut tiny = [0u8; 20];
-    assert!(ans.encode(&mut tiny).is_err());
-    let big = Rekey {
+    // A switch number of 2^63 or more has no encoding, and a body that is too short has no halves.
+    let big = RollMessage {
         switch_pn: u64::MAX,
-        ..ans
+        ..answer
     };
-    assert!(big.encode(&mut buf).is_err());
+    assert!(big.half(false, &body).unwrap().encode(&mut buf).is_err());
+    assert!(request.half(true, &body[1..]).is_none());
+    // The two halves of a body are the body.
+    let halves = [false, true].map(|second| request.half(second, &body).unwrap().half());
+    assert_eq!(halves.concat(), body);
 }
 
 #[test]
 fn both_sides_compute_the_same_value_and_roll_in_step() {
     let p = Software;
     for aead in [Aead::ChaCha20Poly1305, Aead::Aes128Gcm] {
-        let (mut a, mut b) = (Roll::new(true), Roll::new(false));
-        let (dh_a, dh_b, answer) = exchange(&mut a, &mut b, 500);
-        assert_eq!(dh_a.expose(), dh_b.expose());
+        let (mut a, mut b) = (Side::new(true), Side::new(false));
+        let (ours, theirs, answer) = exchange(&mut a, &mut b, 500);
+        assert_eq!(ours.expose(), theirs.expose());
         assert!(answer.answer && answer.switch_pn == 500);
-        assert!(a.is_idle() && b.is_idle());
-        assert_eq!((a.rolls(), b.rolls()), (1, 1));
-        // Each direction's key rolls with the shared value and the peers agree.
-        let (s_ab, s_ba) = (Secret::new([1; 32]), Secret::new([2; 32]));
-        let mut tx = PacketKey::from_secret(&p, aead, &s_ab)
-            .unwrap()
-            .rolled(&p, &dh_a)
-            .unwrap();
-        let mut rx = PacketKey::from_secret(&p, aead, &s_ab)
-            .unwrap()
-            .rolled(&p, &dh_b)
-            .unwrap();
+        assert!(a.roll.is_idle() && b.roll.is_idle());
+        assert_eq!((a.roll.rolls(), b.roll.rolls()), (1, 1));
+        // The key of a direction rolls with the shared value, and the peers agree.
+        let secret = Secret::new([1; 32]);
+        let key = |fresh| {
+            PacketKey::from_secret(&p, aead, &secret)
+                .unwrap()
+                .rolled(&p, fresh)
+                .unwrap()
+        };
+        let (mut tx, mut rx) = (key(&ours), key(&theirs));
         let mut buf = *b"after the roll";
         let tag = tx.seal(&p, 0, b"h", &mut buf).unwrap();
         rx.open(&p, 0, b"h", &mut buf, &tag).unwrap();
         assert_eq!(&buf, b"after the roll");
-        let _ = s_ba;
         assert_eq!((tx.generation(), rx.generation()), (1, 1));
     }
 }
 
 #[test]
 fn a_request_goes_out_again_until_it_is_answered_and_a_duplicate_gets_the_same_answer() {
-    let p = Software;
-    let (mut da, mut db) = (Drbg::new(&[1; 32]), Drbg::new(&[2; 32]));
-    let (mut a, mut b) = (Roll::new(true), Roll::new(false));
-    assert!(a.pending().is_none());
-    let request = a.start(&mut env(&p, &mut da)).unwrap();
-    assert_eq!(a.pending(), Some(request), "offered again while unanswered");
-    assert_eq!(
-        a.start(&mut env(&p, &mut da)).unwrap_err(),
-        Failure::UnexpectedMessage,
-        "one roll at a time"
-    );
-    let first = b.on_request(&mut env(&p, &mut db), &request, 10).unwrap();
-    assert!(first.dh.is_some());
+    let (mut a, mut b) = (Side::new(true), Side::new(false));
+    assert!(a.roll.pending().is_none());
+    let request = a.ask().unwrap();
+    let asked = a.request;
+    assert_eq!(a.roll.pending(), Some(request), "offered again while unanswered");
+    assert_eq!(a.ask().unwrap_err(), Failure::UnexpectedMessage, "one roll at a time");
+    assert_eq!(a.request, asked, "the refusal left the body");
+    let (first, theirs) = b.reply(&request, &asked, 10).unwrap();
+    let body = b.answer;
     // The answer was lost: the request arrives again and gets the same answer and no second key.
-    let again = b.on_request(&mut env(&p, &mut db), &request, 99).unwrap();
-    assert!(again.dh.is_none());
-    assert_eq!(again.answer, first.answer, "the first switch number stands");
-    assert_eq!(b.rolls(), 1);
+    let (again, none) = b.reply(&request, &asked, 99).unwrap();
+    assert!(none.is_none());
+    assert_eq!(
+        (again, b.answer),
+        (first, body),
+        "the first switch number and body stand"
+    );
+    assert_eq!(b.roll.repeat(&request.id), Some(first));
+    assert_eq!(b.roll.rolls(), 1);
     // The answer completes the roll once; a repeat is stale.
-    let done = a.on_answer(&env(&p, &mut da), &first.answer).unwrap();
-    assert_eq!(done.dh.expose(), first.dh.as_ref().unwrap().expose());
-    assert_eq!(
-        a.on_answer(&env(&p, &mut da), &first.answer).unwrap_err(),
-        Failure::UnexpectedMessage
-    );
-    assert!(a.pending().is_none());
+    let (ours, _) = a.finish(&first, &body).unwrap();
+    assert_eq!(ours.expose(), theirs.unwrap().expose());
+    assert_eq!(a.finish(&first, &body).unwrap_err(), Failure::UnexpectedMessage);
+    assert!(a.roll.pending().is_none());
     // A request is not an answer and an answer is not a request.
-    assert_eq!(
-        a.on_answer(&env(&p, &mut da), &request).unwrap_err(),
-        Failure::UnexpectedMessage
-    );
-    assert_eq!(
-        b.on_request(&mut env(&p, &mut db), &first.answer, 1).unwrap_err(),
-        Failure::UnexpectedMessage
-    );
+    assert_eq!(a.finish(&request, &body).unwrap_err(), Failure::UnexpectedMessage);
+    assert_eq!(b.reply(&first, &asked, 1).unwrap_err(), Failure::UnexpectedMessage);
 }
 
 #[test]
 fn when_both_sides_ask_at_once_the_dialing_side_wins() {
-    let p = Software;
-    let (mut da, mut db) = (Drbg::new(&[1; 32]), Drbg::new(&[2; 32]));
-    let (mut dialer, mut acceptor) = (Roll::new(true), Roll::new(false));
-    let from_dialer = dialer.start(&mut env(&p, &mut da)).unwrap();
-    let from_acceptor = acceptor.start(&mut env(&p, &mut db)).unwrap();
+    let (mut dialer, mut acceptor) = (Side::new(true), Side::new(false));
+    let from_dialer = dialer.ask().unwrap();
+    let from_acceptor = acceptor.ask().unwrap();
     // The dialer ignores the acceptor's request and keeps its own out.
+    assert!(dialer.roll.ignores_requests() && !acceptor.roll.ignores_requests());
     assert_eq!(
-        dialer.on_request(&mut env(&p, &mut da), &from_acceptor, 5).unwrap_err(),
+        dialer.reply(&from_acceptor, &acceptor.request, 5).unwrap_err(),
         Failure::UnexpectedMessage
     );
-    assert_eq!(dialer.pending(), Some(from_dialer));
+    assert_eq!(dialer.roll.pending(), Some(from_dialer));
     // The acceptor drops its own and answers the dialer's.
-    let answered = acceptor.on_request(&mut env(&p, &mut db), &from_dialer, 5).unwrap();
-    assert!(acceptor.pending().is_none());
-    let done = dialer.on_answer(&env(&p, &mut da), &answered.answer).unwrap();
-    assert_eq!(done.dh.expose(), answered.dh.unwrap().expose());
+    let (answer, theirs) = acceptor.reply(&from_dialer, &dialer.request, 5).unwrap();
+    assert!(acceptor.roll.pending().is_none());
+    let (ours, _) = dialer.finish(&answer, &acceptor.answer).unwrap();
+    assert_eq!(ours.expose(), theirs.unwrap().expose());
 }
 
 #[test]
 fn an_answer_to_another_request_is_ignored() {
-    let p = Software;
-    let (mut da, mut db) = (Drbg::new(&[1; 32]), Drbg::new(&[2; 32]));
-    let (mut a, mut b) = (Roll::new(true), Roll::new(false));
+    let (mut a, mut b) = (Side::new(true), Side::new(false));
     // The first roll completes; its answer is still on the network.
-    let first = a.start(&mut env(&p, &mut da)).unwrap();
-    let old = b.on_request(&mut env(&p, &mut db), &first, 10).unwrap();
-    a.on_answer(&env(&p, &mut da), &old.answer).unwrap();
+    let (_, _, old) = exchange(&mut a, &mut b, 10);
+    let (old_request, old_body) = (a.request, b.answer);
     // A second roll is out when the old answer arrives again: it is ignored and the second request stays out.
-    let second = a.start(&mut env(&p, &mut da)).unwrap();
-    assert_ne!(old.answer.echo, request_id(&second.share));
-    assert_eq!(old.answer.echo, request_id(&first.share));
-    assert_eq!(
-        a.on_answer(&env(&p, &mut da), &old.answer).unwrap_err(),
-        Failure::UnexpectedMessage
-    );
-    assert_eq!(a.pending(), Some(second));
-    assert_eq!(a.rolls(), 1, "the ignored answer completed nothing");
+    let second = a.ask().unwrap();
+    assert_ne!(old.id, request_id(&a.request));
+    assert_eq!(old.id, request_id(&old_request));
+    assert_eq!(a.finish(&old, &old_body).unwrap_err(), Failure::UnexpectedMessage);
+    assert_eq!(a.roll.pending(), Some(second));
+    assert_eq!(a.roll.rolls(), 1, "the ignored answer completed nothing");
     // The answer to the second request completes it, and both sides hold the same value.
-    let fresh = b.on_request(&mut env(&p, &mut db), &second, 20).unwrap();
-    let done = a.on_answer(&env(&p, &mut da), &fresh.answer).unwrap();
-    assert_eq!(done.dh.expose(), fresh.dh.unwrap().expose());
-    // An answer whose echo names no request is ignored too.
-    let third = a.start(&mut env(&p, &mut da)).unwrap();
-    let mut forged = b.on_request(&mut env(&p, &mut db), &third, 30).unwrap().answer;
-    forged.echo[0] ^= 1;
-    assert_eq!(
-        a.on_answer(&env(&p, &mut da), &forged).unwrap_err(),
-        Failure::UnexpectedMessage
-    );
-    assert_eq!(a.pending(), Some(third));
+    let (answer, theirs) = b.reply(&second, &a.request, 20).unwrap();
+    let (ours, _) = a.finish(&answer, &b.answer).unwrap();
+    assert_eq!(ours.expose(), theirs.unwrap().expose());
+    // An answer whose identifier names no request is ignored too.
+    let third = a.ask().unwrap();
+    let (mut forged, _) = b.reply(&third, &a.request, 30).unwrap();
+    forged.id[0] ^= 1;
+    assert_eq!(a.finish(&forged, &b.answer).unwrap_err(), Failure::UnexpectedMessage);
+    assert_eq!(a.roll.pending(), Some(third));
+}
+
+/// The value of a roll, computed here from its parts: `extract(H(request, answer), ss_K || ss_X)`.
+fn by_hand(request: &[u8], answer: &[u8], ss_k: &[u8; 32], ss_x: &[u8; 32]) -> [u8; 32] {
+    let mut t = Transcript::with_label("PINC 2026 v1 key roll id");
+    t.absorb("request", request);
+    t.absorb("answer", answer);
+    let both: Vec<u8> = [&ss_k[..], &ss_x[..]].concat();
+    extract(&t.snapshot(), &both)
 }
 
 #[test]
-fn the_echo_is_bound_into_the_derived_value() {
+fn the_value_needs_both_secrets_and_both_messages() {
     let p = Software;
-    let (mut da, mut db) = (Drbg::new(&[1; 32]), Drbg::new(&[2; 32]));
-    let (mut a, mut b) = (Roll::new(true), Roll::new(false));
-    // The requester's secret is the first draw of its generator; the plain Diffie-Hellman value is not the result.
-    let seed = env(&p, &mut Drbg::new(&[1; 32])).random::<32>().unwrap();
-    let request = a.start(&mut env(&p, &mut da)).unwrap();
-    let answered = b.on_request(&mut env(&p, &mut db), &request, 1).unwrap();
-    let raw = p.x25519_dh(&p.x25519_secret(&seed), &answered.answer.share).unwrap();
-    let done = a.on_answer(&env(&p, &mut da), &answered.answer).unwrap();
-    assert_ne!(done.dh.expose(), raw.expose());
-    assert_eq!(
-        done.dh.expose(),
-        &pinc_crypto::extract(raw.expose(), &request_id(&request.share)),
-        "the value is extract(dh, request id)"
-    );
+    let (mut a, mut b) = (Side::new(true), Side::new(false));
+    // The seeds of the request are the first draws of its generator, in this order.
+    let mut same = Drbg::new(&[1; 32]);
+    let mut e = env(&p, &mut same);
+    let (x, d, z) = (e.random().unwrap(), e.random().unwrap(), e.random().unwrap());
+    let (ours, _, _) = exchange(&mut a, &mut b, 1);
+    let (share, ct) = b.answer.split_first_chunk::<32>().unwrap();
+    let ss_x = p.x25519_dh(&p.x25519_secret(&x), share).unwrap();
+    let ss_k = p
+        .kem_decapsulate(&p.kem_keygen(&d, &z).0, &p.kem_ciphertext(ct).unwrap())
+        .unwrap();
+    let (ss_k, ss_x) = (*ss_k.expose(), *ss_x.expose());
+    assert_eq!(ours.expose(), &by_hand(&a.request, &b.answer, &ss_k, &ss_x));
+    // Whoever has only one of the two secrets, or other messages, has another value.
+    let mut request = a.request;
+    request[40] ^= 1;
+    let mut answer = b.answer;
+    answer[40] ^= 1;
+    for wrong in [
+        by_hand(&a.request, &b.answer, &[0; 32], &ss_x),
+        by_hand(&a.request, &b.answer, &ss_k, &[0; 32]),
+        by_hand(&request, &b.answer, &ss_k, &ss_x),
+        by_hand(&a.request, &answer, &ss_k, &ss_x),
+    ] {
+        assert_ne!(ours.expose(), &wrong);
+    }
 }
 
 #[test]
-fn a_request_with_a_weak_share_is_refused() {
-    let p = Software;
-    let mut db = Drbg::new(&[2; 32]);
-    let mut b = Roll::new(false);
-    let weak = Rekey {
-        answer: false,
-        share: [0; 32],
-        echo: [0; 8],
-        switch_pn: 0,
-    };
-    assert_eq!(
-        b.on_request(&mut env(&p, &mut db), &weak, 1).unwrap_err(),
-        Failure::InvalidPeerKey
-    );
-    assert!(b.is_idle());
+fn a_changed_answer_gives_another_value() {
+    // One bit of the X25519 value, or one bit of the ciphertext: the asking side then holds a key the peer does not.
+    for at in [0, 32, ANSWER_LEN - 1] {
+        let (mut a, mut b) = (Side::new(true), Side::new(false));
+        let request = a.ask().unwrap();
+        let (answer, theirs) = b.reply(&request, &a.request, 1).unwrap();
+        b.answer[at] ^= 1;
+        let (ours, _) = a.finish(&answer, &b.answer).unwrap();
+        assert_ne!(ours.expose(), theirs.unwrap().expose(), "byte {at}");
+    }
+}
+
+#[test]
+fn a_request_with_a_weak_share_an_invalid_kem_key_or_another_body_is_refused() {
+    let mut a = Side::new(true);
+    let request = a.ask().unwrap();
+    let mut weak = a.request;
+    weak[..32].fill(0);
+    // The coefficients of an encapsulation key are below 3329; twelve bits of ones are not.
+    let mut invalid = a.request;
+    invalid[32..35].fill(0xff);
+    for body in [weak, invalid] {
+        let mut b = Side::new(false);
+        let named = RollMessage {
+            id: request_id(&body),
+            ..request
+        };
+        assert_eq!(b.reply(&named, &body, 1).unwrap_err(), Failure::InvalidPeerKey);
+        assert_eq!((b.answer, b.roll.rolls()), ([0; ANSWER_LEN], 0));
+        // Under the identifier of the request it was made from, the body is not looked at, and nothing changes.
+        let own = b.ask().unwrap();
+        assert_eq!(b.reply(&request, &body, 1).unwrap_err(), Failure::UnexpectedMessage);
+        assert_eq!(b.roll.pending(), Some(own));
+    }
+    // So is an answer with a weak share; the request stays out.
+    let mut b = Side::new(false);
+    let (answer, _) = b.reply(&request, &a.request, 1).unwrap();
+    b.answer[..32].fill(0);
+    assert_eq!(a.finish(&answer, &b.answer).unwrap_err(), Failure::InvalidPeerKey);
+    assert_eq!(a.roll.pending(), Some(request));
 }
 
 #[test]
 fn a_roll_does_not_follow_from_the_old_secret_alone() {
-    let p = Software;
     // Two rolls from the same old secret with different fresh values give unrelated keys, so an attacker who
     // stole the old secret but did not take part in the exchange cannot derive the new one.
     let old = Secret::new([5; 32]);
-    let (mut a1, mut b1) = (Roll::new(true), Roll::new(false));
-    let (mut a2, mut b2) = (Roll::new(true), Roll::new(false));
-    let (dh1, _, _) = exchange(&mut a1, &mut b1, 1);
-    let (da, db) = (Drbg::new(&[8; 32]), Drbg::new(&[9; 32]));
-    let _ = (da, db);
-    let (dh2, _, _) = {
-        let (mut x, mut y) = (Drbg::new(&[3; 32]), Drbg::new(&[4; 32]));
-        let request = a2.start(&mut env(&p, &mut x)).unwrap();
-        let answered = b2.on_request(&mut env(&p, &mut y), &request, 1).unwrap();
-        let done = a2.on_answer(&env(&p, &mut x), &answered.answer).unwrap();
-        (done.dh, answered.dh.unwrap(), answered.answer)
-    };
-    assert_ne!(dh1.expose(), dh2.expose());
-    assert_ne!(roll_secret(&old, &dh1).expose(), roll_secret(&old, &dh2).expose());
+    let (one, _, _) = exchange(&mut Side::new(true), &mut Side::new(false), 1);
+    let (two, _, _) = exchange(&mut Side::seeded(true, 3), &mut Side::seeded(false, 4), 1);
+    assert_ne!(one.expose(), two.expose());
+    assert_ne!(roll_secret(&old, &one).expose(), roll_secret(&old, &two).expose());
     // The next secret also differs from the old one run through a hash-only step.
     let mut hash_only = [0u8; 32];
     pinc_crypto::expand(old.expose(), "PINC 2026 v1 key roll", &[], &mut hash_only);
-    assert_ne!(&hash_only, roll_secret(&old, &dh1).expose());
+    assert_ne!(&hash_only, roll_secret(&old, &one).expose());
 }
 
 #[test]
@@ -304,19 +377,16 @@ fn a_roll_is_due_at_the_aead_limit_at_the_configured_count_and_at_ten_minutes() 
 #[test]
 fn rolling_allocates_nothing() {
     let p = Software;
-    let (mut a, mut b) = (Roll::new(true), Roll::new(false));
-    let (mut da, mut db) = (Drbg::new(&[1; 32]), Drbg::new(&[2; 32]));
-    let secret = Secret::new([4; 32]);
-    let key = PacketKey::from_secret(&p, Aead::Aes128Gcm, &secret).unwrap();
-    let mut body = [0u8; MAX_REKEY_LEN];
+    let (mut a, mut b) = (Side::new(true), Side::new(false));
+    let key = PacketKey::from_secret(&p, Aead::Aes128Gcm, &Secret::new([4; 32])).unwrap();
+    let mut buf = [0u8; MAX_REKEY_LEN];
     let stats = pinc_tests::measure(|| {
-        let request = a.start(&mut env(&p, &mut da)).unwrap();
-        let n = request.encode(&mut body).unwrap();
-        let request = Rekey::decode(&body[..n]).unwrap();
-        let answered = b.on_request(&mut env(&p, &mut db), &request, 7).unwrap();
-        let done = a.on_answer(&env(&p, &mut da), &answered.answer).unwrap();
-        let next = key.rolled(&p, &done.dh).unwrap();
-        drop(next);
+        let request = a.ask().unwrap();
+        let n = request.half(false, &a.request).unwrap().encode(&mut buf).unwrap();
+        let request = Rekey::decode(&buf[..n]).unwrap().message();
+        let (answer, _) = b.reply(&request, &a.request, 7).unwrap();
+        let (fresh, _) = a.finish(&answer, &b.answer).unwrap();
+        drop(key.rolled(&p, &fresh).unwrap());
     });
     assert_eq!(stats.count(), 0, "{stats:?}");
 }

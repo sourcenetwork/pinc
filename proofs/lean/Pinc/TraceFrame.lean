@@ -42,7 +42,7 @@ def frameOf (j : J) : Except String Frame := do
   | "MtuProbeEcho" => pure (.mtuProbeEcho (← natF j "mtu"))
   | "Sleep" => pure .sleep
   | "Wake" => pure .wake
-  | "Rekey" => pure (.rekey (← boolF j "ans") (← bytesF j "sh") (← bytesF j "echo") (← natF j "spn"))
+  | "Rekey" => pure (.rekey (← boolF j "ans") (← boolF j "snd") (← bytesF j "id") (← natF j "spn") (← bytesF j "half"))
   | "Ready" => pure .ready
   | "NewTickets" =>
     match (← field j "es").arr? with

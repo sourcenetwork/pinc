@@ -27,7 +27,8 @@
 use std::fmt::Write as _;
 
 use pinc_crypto::IdentityAlg;
-use pinc_security::{Rekey, TicketBatch, TicketEntry};
+use pinc_security::keyroll::REQUEST_LEN;
+use pinc_security::{RollMessage, TicketBatch, TicketEntry};
 use pinc_tests::*;
 use pinc_transport::conn::{Drop as RxDrop, PackKind, PathId, PathInfo};
 use pinc_transport::frame::{Frame, FrameIter, write_ack};
@@ -145,12 +146,14 @@ fn sample(n: &str) -> Vec<u8> {
         "MTU_ECHO" => encoded(&[Frame::MtuProbeEcho { mtu: 1200 }]),
         "SLEEP" => encoded(&[Frame::Sleep]),
         "WAKE" => encoded(&[Frame::Wake]),
-        "REKEY" => encoded(&[Frame::Rekey(Rekey {
-            answer: false,
-            share: [1; 32],
-            echo: [0; pinc_security::keyroll::ECHO_LEN],
-            switch_pn: 0,
-        })]),
+        "REKEY" => {
+            let request = RollMessage {
+                answer: false,
+                id: [1; 8],
+                switch_pn: 0,
+            };
+            encoded(&[Frame::Rekey(request.half(false, &[1; REQUEST_LEN]).unwrap())])
+        }
         "READY" => encoded(&[Frame::Ready]),
         "NEW_TICKETS" => {
             let mut tickets = TicketBatch::new();

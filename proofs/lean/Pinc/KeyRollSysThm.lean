@@ -70,7 +70,7 @@ def held (S : Sys) (n : Bool) : List PK :=
 
 end State
 
-/-- A key is the roll of its base by the first `g` Diffie-Hellman values of its holder, `g` within the number of
+/-- A key is the roll of its base by the first `g` values of its holder, `g` within the number of
 derivations. -/
 theorem key_form {P : Params} {n : Bool} {s : Node} (h : NodeInv P n s) :
     (∃ k, k = s.sk ∧ k.sec = rollAll (.base (nid n)) ((dhs s).take k.g) ∧ k.g ≤ s.chg) ∧
@@ -168,7 +168,7 @@ theorem sharesOnce : (∀ c ∈ S.comp, ∀ c' ∈ S.comp, c.req = c'.req → c 
 theorem holdOnePTO (n : Bool) : ∀ pv, (S.nd n).prev = some pv → ∃ t, (S.nd n).promAt = some t ∧ pv.dl = t + P.pto :=
   ((hr.inv).node n).hold
 
-/-- When both complete a roll they computed the same Diffie-Hellman value (`AgreeDh`). -/
+/-- When both complete a roll they computed the same value (`AgreeDh`). -/
 theorem agreeDh : ∀ c ∈ S.comp, c.dh = c.gdh := (hr.inv).agree
 
 /-- The floor in an answer is a true floor: every packet the peer sealed under the staged next key has a number
