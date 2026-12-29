@@ -147,6 +147,7 @@ ep_impl! {
                 let slot = self.slots.get_mut(i).ok_or(CommandError::NoSession)?;
                 let conn = slot.conn.as_mut().ok_or(CommandError::NoSession)?;
                 let n = conn.write(stream, data).map_err(CommandError::Stream)?;
+                slot.m.last_write = now;
                 // A quiet session is armed only by the dialing side's own writes above a control message, and
                 // never on the fan stream.
                 if !slot.m.role.quiet()
@@ -158,7 +159,11 @@ ep_impl! {
                 Ok(Value::Written(n))
             }
             Command::WriteSource { session, stream, source, len } => {
-                self.with_conn(session, now, |c| c.write_source(stream, source, len).map_err(CommandError::Stream))
+                let v = self.with_conn(session, now, |c| c.write_source(stream, source, len).map_err(CommandError::Stream))?;
+                if let Some(s) = self.live(session).ok().and_then(|i| self.slots.get_mut(i)) {
+                    s.m.last_write = now;
+                }
+                Ok(v)
             }
             Command::SetUrgency { session, stream, urgency } => {
                 self.with_conn(session, now, |c| c.set_urgency(stream, urgency).map_err(CommandError::Stream))
@@ -192,6 +197,7 @@ ep_impl! {
                 let slot = self.slots.get_mut(i).ok_or(CommandError::NoSession)?;
                 let conn = slot.conn.as_mut().ok_or(CommandError::NoSession)?;
                 conn.send_datagram(data).map_err(CommandError::Datagram)?;
+                slot.m.last_write = now;
                 if !slot.m.role.quiet() || data.len() > CTRL_SMALL {
                     slot.m.last_app = now;
                 }
@@ -277,6 +283,16 @@ ep_impl! {
                     } else {
                         s.m.last_rx = now;
                     }
+                    // A carrier ping is traffic on the path the session runs on, as a datagram on it would be.
+                    if let Some(p) = s.conn.as_ref().and_then(pinc_transport::conn::Connection::active_path)
+                        && let Some(st) = s.m.stamp(p)
+                    {
+                        if sent {
+                            st.tx = now;
+                        } else {
+                            st.rx = now;
+                        }
+                    }
                     if let Some(c) = s.conn.as_mut() {
                         c.pulse(now, sent);
                     }
@@ -358,6 +374,17 @@ ep_impl! {
                 let i = self.live(session)?;
                 if let Some(c) = self.slots.get_mut(i).and_then(|s| s.conn.as_mut()) {
                     c.set_carrier_heard(Some(at).filter(|t| *t > 0));
+                }
+                Ok(Value::None)
+            }
+            Command::Tunnelled { session, at } => {
+                let i = self.live(session)?;
+                if let Some(s) = self.slots.get_mut(i)
+                    && s.m.role.quiet()
+                    && s.m.client
+                {
+                    s.m.last_app = s.m.last_app.max(at.min(now));
+                    self.settle(i, now);
                 }
                 Ok(Value::None)
             }
@@ -470,6 +497,13 @@ ep_impl! {
     /// The local address of the first interface that can reach `remote`.
     pub(crate) fn route_for(&self, remote: &SocketAddr) -> Option<SocketAddr> {
         self.ifaces.iter().flatten().find(|l| l.is_ipv4() == remote.is_ipv4()).copied()
+    }
+
+    /// Whether a dial can leave for `remote`: the node has an interface of its address family. The question
+    /// [`Command::Connect`] answers with [`CommandError::NoRoute`], asked without a command.
+    #[must_use]
+    pub fn can_route(&self, remote: &SocketAddr) -> bool {
+        self.route_for(remote).is_some()
     }
 
     /// The addresses a dial reaches, in order: those of `lead` first, then those of `rest`; only the routable ones,
@@ -775,6 +809,7 @@ ep_impl! {
                 heard_any: 0,
                 pulse_due: false,
                 last_app: slot.m.last_app,
+                last_write: slot.m.last_write,
                 sub: false,
                 answered: false,
                 transport: pinc_transport::conn::Stats::default(),
@@ -804,6 +839,7 @@ ep_impl! {
             heard_any: conn.recovery().last_heard(),
             pulse_due: slot.m.pulse_due,
             last_app: slot.m.last_app,
+            last_write: slot.m.last_write,
             sub: slot.m.sub,
             answered: slot.m.answered,
             transport,

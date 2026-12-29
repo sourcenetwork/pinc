@@ -25,7 +25,7 @@ Op(l) == IF l = <<>> THEN None ELSE Some(Lm(l))
 
 PlanOK(ev) ==
     LET x == [role |-> ev.role, dialer |-> ev.dialer, direct |-> ev.direct, now |-> Lm(ev.now), tx |-> Lm(ev.tx),
-              rx |-> Lm(ev.rx), app |-> Lm(ev.app), qu |-> Lm(ev.qu), flight |-> ev.flight]
+              pl |-> Lm(ev.pl), app |-> Lm(ev.app), qu |-> Lm(ev.qu), flight |-> ev.flight]
         q == Plan(x)
     IN q.ping = Op(ev.ping) /\ q.review = Op(ev.review)
 

@@ -138,14 +138,14 @@ proptest! {
     fn the_keepalive_plan_never_plans_the_past(
         role in 0u8..3, dialer in prop::bool::ANY, direct in prop::bool::ANY,
         now in 1_000u64..500_000_000_000,
-        back_tx in 0u64..300_000_000_000, back_rx in 0u64..300_000_000_000, back_app in 0u64..300_000_000_000,
+        back_tx in 0u64..300_000_000_000, back_path in 0u64..300_000_000_000, back_app in 0u64..300_000_000_000,
         quiet_for in 0u64..20_000_000_000, in_flight in prop::bool::ANY,
     ) {
         let i = KeepaliveInputs {
             role: [Role::Hub, Role::Member, Role::Other][role as usize],
             dialer, direct, now,
             last_tx: now.saturating_sub(back_tx),
-            last_rx: now.saturating_sub(back_rx),
+            path_last: now.saturating_sub(back_path),
             last_app: now.saturating_sub(back_app),
             quiet_until: now + quiet_for,
             in_flight,

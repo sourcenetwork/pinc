@@ -60,6 +60,7 @@ impl Port for Stub {
             heard_any: self.now,
             pulse_due: false,
             last_app: 0,
+            last_write: 0,
             sub: false,
             answered: true,
             transport: pinc_transport::conn::Stats::default(),

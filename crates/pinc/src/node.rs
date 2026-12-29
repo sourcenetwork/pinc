@@ -169,6 +169,9 @@ macro_rules! define {
             fn by_conn_id(&self, cid: &ConnId) -> Option<SessionStats> {
                 match self { $(Self::$v(e) => Port::by_conn_id(&**e, cid),)+ }
             }
+            fn can_route(&self, remote: &SocketAddr) -> bool {
+                match self { $(Self::$v(e) => Port::can_route(&**e, remote),)+ }
+            }
         }
 
         impl NodeEp for AnyEp {

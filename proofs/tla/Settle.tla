@@ -15,8 +15,9 @@
 (*                                                                         *)
 (* Every call that moves an input settles at once, at the same time, as    *)
 (* the code does: a datagram sent (poll_transmit: note_sent sets last_tx,  *)
-(* then settle_core), one received (deliver sets last_rx, then settle), an *)
-(* acknowledgement that empties the flight, application data (Write sets   *)
+(* then settle_core; the active path's last packet moves only if it left   *)
+(* on that path), one received (deliver sets last_rx and the path's last   *)
+(* packet, then settle), an acknowledgement that empties the flight, application data (Write sets   *)
 (* last_app), a timer, and SetPulse (which also clears the stored ping, so *)
 (* the next settle applies again). The role, the side and whether the      *)
 (* active path is direct are fixed per behaviour; the end of the quiet     *)
@@ -60,16 +61,16 @@
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 CONSTANTS TIMES, ROLES, DIALERS, DIRECTS, WATCH, QU
-VARIABLES kind, now, tx, rx, app, flight, pulse, probed, plan, applied
-vars == <<kind, now, tx, rx, app, flight, pulse, probed, plan, applied>>
+VARIABLES kind, now, tx, pa, app, flight, pulse, probed, plan, applied
+vars == <<kind, now, tx, pa, app, flight, pulse, probed, plan, applied>>
 
 INSTANCE KeepaliveOps
 
 Kinds == {r \in [role : ROLES, dialer : DIALERS, direct : DIRECTS] : (Quiet(r) /\ r.dialer /\ r.direct) = WATCH}
 
-In(t, tx1, rx1, app1, fl1) ==
+In(t, tx1, pa1, app1, fl1) ==
     [role |-> kind.role, dialer |-> kind.dialer, direct |-> kind.direct, now |-> Sc(t), tx |-> Sc(tx1),
-     rx |-> Sc(rx1), app |-> Sc(app1), qu |-> Sc(QU), flight |-> fl1]
+     pl |-> Sc(pa1), app |-> Sc(app1), qu |-> Sc(QU), flight |-> fl1]
 
 \* the interval settle_core hands the connection for plan p
 Interval(p, tx1, pl1) == IF pl1 \/ ~p.ping.some THEN None ELSE Some(N!SatSub(p.ping.v, Sc(tx1)))
@@ -78,32 +79,36 @@ Interval(p, tx1, pl1) == IF pl1 \/ ~p.ping.some THEN None ELSE Some(N!SatSub(p.p
 Probed(p, t, pl1, pr1) == IF ~pr1 THEN p ELSE [p EXCEPT !.ping = IF pl1 THEN Some(Sc(t)) ELSE None]
 
 \* settle at t with these inputs, the plan held being plan0
-Settled(t, tx1, rx1, app1, fl1, pl1, pr1, plan0) ==
-    LET p == Probed(Plan(In(t, tx1, rx1, app1, fl1)), t, pl1, pr1)
-    IN /\ now' = t /\ tx' = tx1 /\ rx' = rx1 /\ app' = app1 /\ flight' = fl1 /\ pulse' = pl1 /\ probed' = pr1
+Settled(t, tx1, pa1, app1, fl1, pl1, pr1, plan0) ==
+    LET p == Probed(Plan(In(t, tx1, pa1, app1, fl1)), t, pl1, pr1)
+    IN /\ now' = t /\ tx' = tx1 /\ pa' = pa1 /\ app' = app1 /\ flight' = fl1 /\ pulse' = pl1 /\ probed' = pr1
        /\ plan' = p
        /\ applied' = Interval(p, tx1, pl1)  \* fix C4: handed over every settle, whether the plan changed or not
        /\ UNCHANGED kind
 
 Init == /\ kind \in Kinds
-        /\ now = 0 /\ tx = 0 /\ rx = 0 /\ app = 0 /\ flight = FALSE /\ pulse = FALSE /\ probed = FALSE
+        /\ now = 0 /\ tx = 0 /\ pa = 0 /\ app = 0 /\ flight = FALSE /\ pulse = FALSE /\ probed = FALSE
         /\ plan = [ping |-> None, review |-> None]
         /\ applied = None
 
-Timer(t) == Settled(t, tx, rx, app, flight, pulse, probed, plan)
-SendData(t) == Settled(t, t, rx, app, TRUE, pulse, probed, plan)
-SendAck(t) == Settled(t, t, rx, app, flight, pulse, probed, plan)
-Recv(t) == Settled(t, tx, t, app, flight, pulse, FALSE, plan)
-Acked(t) == Settled(t, tx, t, app, FALSE, pulse, FALSE, plan)
-AppData(t) == Settled(t, tx, rx, t, flight, pulse, probed, plan)
-SetPulse(t, on) == Settled(t, tx, rx, app, flight, on, probed, [plan EXCEPT !.ping = None])
+Timer(t) == Settled(t, tx, pa, app, flight, pulse, probed, plan)
+\* a send leaves on the active path (which it moves) or on a standby path (which it does not)
+SendData(t) == \E q \in {pa, t} : Settled(t, t, q, app, TRUE, pulse, probed, plan)
+SendAck(t) == \E q \in {pa, t} : Settled(t, t, q, app, flight, pulse, probed, plan)
+\* a packet received moves the active path's last packet only when it came on the active path
+Recv(t) == \E q \in {pa, t} : Settled(t, tx, q, app, flight, pulse, FALSE, plan)
+Acked(t) == \E q \in {pa, t} : Settled(t, tx, q, app, FALSE, pulse, FALSE, plan)
+AppData(t) == Settled(t, tx, pa, t, flight, pulse, probed, plan)
+SetPulse(t, on) == Settled(t, tx, pa, app, flight, on, probed, [plan EXCEPT !.ping = None])
 \* a dial starts probing the session, which is then settled
-Probe(t) == Settled(t, tx, rx, app, flight, pulse, TRUE, plan)
-\* the probe's packet goes: run_timer's challenge is a send; a pulse session's ping goes through the carrier
+Probe(t) == Settled(t, tx, pa, app, flight, pulse, TRUE, plan)
+\* the probe's packet goes: run_timer's challenge is a send, on the active path or a standby one; a pulse session's
+\* ping goes through the carrier, and its Command::Pulse stamps the session's send and the active path's together
 ProbeSent(t) == /\ probed
-                /\ Settled(t, IF pulse THEN tx ELSE t, rx, app, flight, pulse, FALSE, plan)
+                /\ IF pulse THEN Settled(t, t, t, app, flight, pulse, FALSE, plan)
+                   ELSE \E q \in {pa, t} : Settled(t, t, q, app, flight, pulse, FALSE, plan)
 \* the probe ends before its packet went (a lapse, a close of the dial)
-ProbeEnd(t) == Settled(t, tx, rx, app, flight, pulse, FALSE, plan)
+ProbeEnd(t) == Settled(t, tx, pa, app, flight, pulse, FALSE, plan)
 
 Next == \E t \in TIMES :
             /\ t >= now
@@ -126,5 +131,5 @@ ProbeDue == probed /\ pulse => plan.ping = Some(Sc(now))
 Inv == Applied /\ PulseOff /\ ProbeQuiet /\ ProbeDue
 \* witness (Settle_w_probe.cfg), violated once a probe of a session outside a pulse stands down a keepalive the plan
 \* of the inputs has
-NoProbeOverride == ~(probed /\ ~pulse /\ applied = None /\ Plan(In(now, tx, rx, app, flight)).ping.some)
+NoProbeOverride == ~(probed /\ ~pulse /\ applied = None /\ Plan(In(now, tx, pa, app, flight)).ping.some)
 =============================================================================

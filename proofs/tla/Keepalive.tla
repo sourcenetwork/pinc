@@ -8,7 +8,9 @@
 (*                                                                         *)
 (* Checked, for the plan p = Plan(x):                                      *)
 (*  - a ping is never due before now nor before 5 s after the last send    *)
-(*    (NotBeforeNow, NotBeforeTx); a review moment is after now            *)
+(*    (NotBeforeNow, NotBeforeTx), except that the ping of a watched       *)
+(*    direct path is due 14 s after that path's own last packet, whatever  *)
+(*    was sent on another path; a review moment is after now               *)
 (*    (ReviewAfterNow);                                                    *)
 (*  - ceilings: a quiet session is always pinged, by its idle interval     *)
 (*    after the last send (QuietCeiling); a plain one while its 90 s       *)
@@ -39,7 +41,7 @@
 (* Lean counterpart: proofs/lean/Pinc/CoreKeepalive*.lean.                 *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
-CONSTANTS NOWS, TXS, RXS, APPS, QUS, TOPS, ACC, ACTREV
+CONSTANTS NOWS, TXS, PLS, APPS, QUS, TOPS, ACC, ACTREV
 VARIABLE x
 vars == <<x>>
 
@@ -49,7 +51,7 @@ U == INSTANCE U64
 Times(S) == {Sc(s) : s \in S} \cup {N!SatSub(U!Max64, Sc(k)) : k \in TOPS}
 
 Inputs == [role : {"hub", "member", "other"}, dialer : BOOLEAN, direct : BOOLEAN,
-           now : Times(NOWS), tx : Times(TXS), rx : Times(RXS), app : Times(APPS), qu : Times(QUS),
+           now : Times(NOWS), tx : Times(TXS), pl : Times(PLS), app : Times(APPS), qu : Times(QUS),
            flight : BOOLEAN]
 
 Init == x \in Inputs
@@ -67,7 +69,10 @@ Sb == StandbyDue(x.now, x.tx, x.app)
 HeldQ == Held(x)
 
 NotBeforeNow == p.some => Le(x.now, p.v)
-NotBeforeTx == p.some => Le(N!SatAdd(x.tx, PathKeep), p.v)
+\* the direct path of a watched session is timed from its own last packet, not from a send on another path
+NotBeforeTx == p.some =>
+    \/ Le(N!SatAdd(x.tx, PathKeep), p.v)
+    \/ Watch(x) /\ Le(N!SatAdd(x.pl, DirectSilence), p.v)
 ReviewAfterNow == r.some => Lt(x.now, r.v)
 
 QuietCeiling == Quiet(x) =>

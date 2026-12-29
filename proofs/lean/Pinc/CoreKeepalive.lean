@@ -3,7 +3,7 @@
 
 A model of `pinc-core` `keepalive.rs` (`Inputs::plan`, `standby_due`), as `proofs/tla/KeepaliveOps.tla` has it, over
 unbounded `Nat`: the pure function from what the schedule reads about one session (role, side, path kind, the clock,
-the times of the last send, receive and application data, the end of the quiet period after a resume, whether
+the times of the last send, the last packet on the active path and the last application data, the end of the quiet period after a resume, whether
 packets are in flight) to the next ping and the next moment to compute the plan again. Times are `u64`
 nanoseconds; an addition of the code saturates at `u64::MAX` (`satAdd`). `Pinc.TraceKeepalive` replays the recorded
 calls of the real code through these functions; the theorems are in `Pinc.CoreKeepaliveThm`.
@@ -43,7 +43,7 @@ structure Inputs where
   direct : Bool
   now : Nat
   lastTx : Nat
-  lastRx : Nat
+  pathLast : Nat
   lastApp : Nat
   quietUntil : Nat
   inFlight : Bool
@@ -80,7 +80,7 @@ def idleDue (x : Inputs) : Nat := after x (satAdd x.lastTx (idleKeep x))
 def watchDirect (x : Inputs) : Bool := x.role.quiet && x.dialer && x.direct
 
 /-- The silent direct path of that session is due. -/
-def directDue (x : Inputs) : Nat := after x (satAdd (max x.lastRx x.lastTx) directSilence)
+def directDue (x : Inputs) : Nat := after x (satAdd x.pathLast directSilence)
 
 /-- Right after a resume nothing is pinged unless packets are in flight. -/
 def held (x : Inputs) : Bool := decide (x.now < x.quietUntil) && !x.inFlight

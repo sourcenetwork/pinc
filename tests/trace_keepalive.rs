@@ -3,12 +3,13 @@
 //! (`TraceKeepalive.tla`) and the Lean replay (`Pinc/TraceKeepalive.lean`).
 //!
 //! A `u64` is written as four 16-bit limbs (TLC cannot read a number above 2^31). The inputs take every role, side
-//! and path kind; the clock, the last send, the last receive, the last application data and the end of the quiet
-//! period are drawn from a base time and offsets that land one nanosecond either side of every constant of the
+//! and path kind; the clock, the last send, the last packet of the active path, the last application data and the end
+//! of the quiet period are drawn from a base time and offsets that land one nanosecond either side of every constant of the
 //! schedule (5, 10, 14, 20, 40, 60, 70, 90 and 120 s), with bases at 0, around 100 s and up to `u64::MAX` so that
 //! every addition saturates. Every plan is compared here with a naive one written from the module documentation (a
 //! list of candidate deadlines in `u128`), and its documented bounds are asserted: never before `now`, never before
-//! 5 s after the last send, the review moment after `now`.
+//! 5 s after the last send (for the dialing side of a quiet session on a direct path: before the earlier of that and
+//! 14 s after the active path's last packet), the review moment after `now`.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
@@ -74,7 +75,7 @@ fn naive(i: &KeepaliveInputs) -> (Option<u128>, Option<u128>) {
     }
     if quiet && i.dialer && i.direct {
         let hold_end = sat(i.last_app, HOLD_WINDOW);
-        let d = sat(i.last_rx.max(i.last_tx), DIRECT_SILENCE).max(now);
+        let d = sat(i.path_last, DIRECT_SILENCE).max(now);
         if d < hold_end {
             pings.push(d);
         }
@@ -144,7 +145,7 @@ fn the_keepalive_plan_matches_the_models() {
             direct: !rng.next_u64().is_multiple_of(3),
             now,
             last_tx: around(&mut rng, now),
-            last_rx: around(&mut rng, now),
+            path_last: around(&mut rng, now),
             last_app: around(&mut rng, now),
             quiet_until: if rng.next_u64().is_multiple_of(3) {
                 around(&mut rng, now)
@@ -167,10 +168,13 @@ fn the_keepalive_plan_matches_the_models() {
         );
         if let Some(t) = p.ping_at {
             assert!(t >= i.now, "a ping before now: {i:?}");
-            assert!(
-                u128::from(t) >= sat(i.last_tx, PATH_KEEP),
-                "a ping within 5 s of the last send: {i:?}"
-            );
+            // A silent direct path is pinged 14 s after its own last packet, whatever was sent on another path.
+            let floor = if i.role.quiet() && i.dialer && i.direct {
+                sat(i.last_tx, PATH_KEEP).min(sat(i.path_last, DIRECT_SILENCE))
+            } else {
+                sat(i.last_tx, PATH_KEEP)
+            };
+            assert!(u128::from(t) >= floor, "a ping before its floor: {i:?}");
             some += 1;
             if now < i.quiet_until && !i.in_flight {
                 assert!(t >= i.quiet_until, "a ping during the quiet period: {i:?}");
@@ -203,13 +207,13 @@ fn the_keepalive_plan_matches_the_models() {
         }
         let _ = writeln!(
             out,
-            r#"{{"t":"cka","op":"plan","role":"{}","dialer":{},"direct":{},"now":{},"tx":{},"rx":{},"app":{},"qu":{},"flight":{},"ping":{},"review":{}}}"#,
+            r#"{{"t":"cka","op":"plan","role":"{}","dialer":{},"direct":{},"now":{},"tx":{},"pl":{},"app":{},"qu":{},"flight":{},"ping":{},"review":{}}}"#,
             role_name(i.role),
             i.dialer,
             i.direct,
             limbs(i.now),
             limbs(i.last_tx),
-            limbs(i.last_rx),
+            limbs(i.path_last),
             limbs(i.last_app),
             limbs(i.quiet_until),
             i.in_flight,

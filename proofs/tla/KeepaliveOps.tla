@@ -6,12 +6,12 @@
 (* checks the properties over boundary inputs; TraceKeepalive.tla replays  *)
 (* the recorded calls of the real code.                                    *)
 (*                                                                         *)
-(* An input x is the record [role, dialer, direct, now, tx, rx, app, qu,   *)
+(* An input x is the record [role, dialer, direct, now, tx, pl, app, qu,   *)
 (* flight]: the role ("hub", "member" or "other"), whether this side       *)
 (* dialed, whether the active path is direct, the clock, the last send,    *)
-(* the last receive on the active path, the last application data, the end *)
-(* of the quiet period after a resume, whether packets are in flight. An   *)
-(* optional time is [some, v]. The plan is [ping, review].                 *)
+(* the last send or receive on the active path, the last application data, *)
+(* the end of the quiet period after a resume, whether packets are in      *)
+(* flight. An optional time is [some, v]. The plan is [ping, review].      *)
 (*                                                                         *)
 (* PlanWith(x, acc, qurev) is the code when acc = 70 (the accepting side's *)
 (* idle interval in seconds) and actrev = TRUE (the close of the 20 s     *)
@@ -55,7 +55,7 @@ Change(now, r, t) == IF N!Lt(now, t) THEN Earliest(r, t) ELSE r
 IdleDueWith(x, acc) == After(x, N!SatAdd(x.tx, IdleKeepWith(x, acc)))
 IdleDue(x) == IdleDueWith(x, 70)
 Watch(x) == Quiet(x) /\ x.dialer /\ x.direct
-DirectDue(x) == After(x, N!SatAdd(N!Max(x.rx, x.tx), DirectSilence))
+DirectDue(x) == After(x, N!SatAdd(x.pl, DirectSilence))
 Held(x) == N!Lt(x.now, x.qu) /\ ~x.flight
 
 PlanWith(x, acc, actrev) ==

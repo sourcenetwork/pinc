@@ -194,6 +194,8 @@ pub(super) struct Rly<P: Provider> {
     pub(super) drain_due: bool,
     /// Another address the relay answers from: the one its member session runs over when it is not the configured one.
     pub(super) alt_udp: Option<SocketAddr>,
+    /// The last time a packet for another session left through the tunnel of this relay's hub session.
+    pub(super) tunnel_at: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -243,6 +245,7 @@ impl<P: Provider> Rly<P> {
             reverify: false,
             drain_due: false,
             alt_udp: None,
+            tunnel_at: 0,
         }
     }
 }

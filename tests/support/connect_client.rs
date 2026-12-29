@@ -66,6 +66,12 @@ pub enum Cmd {
         session: SessionId,
         data: Vec<u8>,
     },
+    /// Open a one-way stream on the session and write the bytes: the stream ends with the write, so a session can
+    /// carry as many as a scenario sends.
+    SendOneWay {
+        session: SessionId,
+        data: Vec<u8>,
+    },
     Suspend,
     Resume {
         moved: bool,
@@ -408,6 +414,22 @@ impl Client {
             Cmd::Send { session, data } => {
                 let ep = &mut self.host;
                 if let Ok(r) = ep.command(now, Command::OpenStream { session, bidi: true })
+                    && let Value::Stream(stream) = r.value
+                {
+                    let _ = ep.command(
+                        now,
+                        Command::Write {
+                            session,
+                            stream,
+                            data: &data,
+                        },
+                    );
+                    let _ = ep.command(now, Command::Finish { session, stream });
+                }
+            }
+            Cmd::SendOneWay { session, data } => {
+                let ep = &mut self.host;
+                if let Ok(r) = ep.command(now, Command::OpenStream { session, bidi: false })
                     && let Value::Stream(stream) = r.value
                 {
                     let _ = ep.command(

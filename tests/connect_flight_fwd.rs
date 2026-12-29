@@ -15,6 +15,7 @@ use core::net::SocketAddr;
 use connect_common::{SEC, big_stack, ed, id, record_bytes};
 use pinc_connect::carrier::DnsAnswer;
 use pinc_connect::client::{Config, Connectivity, Port, RelayCfg};
+use pinc_connect::record::{self, MAX_RECORD_LEN, Reach, RecordFields};
 use pinc_connect::relay::datagram::Datagram;
 use pinc_core::{
     Command, CommandError, Event, Events, NodeStats, PeerInfo, Reply, Role, SessionId, SessionStats, Value,
@@ -38,6 +39,14 @@ struct Stub {
     gone: bool,
     /// The addresses of every `FlightPaths`, by session.
     lists: Vec<(SessionId, Vec<SocketAddr>)>,
+    /// Whether each of them skipped the primary path.
+    skips: Vec<bool>,
+    /// What every `Connect` was given.
+    connects: Vec<Vec<SocketAddr>>,
+    /// The node has no IPv6 interface.
+    v4_only: bool,
+    /// `Connect` makes a quiet-parent probe, which takes any address and fails only when it lapses.
+    probe: bool,
 }
 
 impl Port for Stub {
@@ -45,12 +54,21 @@ impl Port for Stub {
 
     fn command(&mut self, _: u64, cmd: Command<'_, Self::Src>) -> Result<Reply, CommandError> {
         let value = match cmd {
-            Command::Connect { .. } => {
+            Command::Connect { addrs, .. } => {
+                self.connects.push(addrs.to_vec());
+                if !self.probe && !addrs.iter().any(|a| self.can_route(a)) {
+                    return Err(CommandError::NoRoute);
+                }
                 self.next += 1;
                 Value::Session(SessionId(self.next))
             }
-            Command::FlightPaths { session, addrs, .. } => {
+            Command::FlightPaths {
+                session,
+                addrs,
+                skip_primary,
+            } => {
                 self.lists.push((session, addrs.to_vec()));
+                self.skips.push(skip_primary);
                 Value::None
             }
             _ => Value::None,
@@ -59,6 +77,10 @@ impl Port for Stub {
             value,
             events: Events::default(),
         })
+    }
+
+    fn can_route(&self, remote: &SocketAddr) -> bool {
+        !(self.v4_only && remote.is_ipv6())
     }
 
     fn stats(&self, session: SessionId) -> Option<SessionStats> {
@@ -88,6 +110,7 @@ impl Port for Stub {
             heard_any: self.now,
             pulse_due: false,
             last_app: 0,
+            last_write: 0,
             sub: false,
             answered: true,
             transport,
@@ -194,6 +217,10 @@ fn home_up() -> (Box<Connectivity<Software, 2, 4>>, Stub, Drbg, u64, NodeId, Nod
         dials: 2,
         gone: false,
         lists: Vec::new(),
+        skips: Vec::new(),
+        connects: Vec::new(),
+        v4_only: false,
+        probe: false,
     };
     let mut drbg = Drbg::new(&[0x62; 32]);
     let mut buf = vec![0u8; 2048];
@@ -283,6 +310,162 @@ fn an_early_connected_keeps_the_home_relay_in_the_flight_of_a_dial_without_a_rec
     });
 }
 
+/// Drive the dial `dial` through its tries `2..=until`, and return the `FlightPaths` each one made: whether it skipped
+/// the primary path, and the addresses it named.
+fn retries(
+    conn: &mut Connectivity<Software, 2, 4>,
+    ep: &mut Stub,
+    drbg: &mut Drbg,
+    t: &mut u64,
+    until: u64,
+) -> Vec<(bool, Vec<SocketAddr>)> {
+    let first = ep.skips.len();
+    for retx in 1..until {
+        ep.retx = retx;
+        *t += SEC;
+        ep.now = *t;
+        let mut env = Env {
+            provider: &Software,
+            now: *t,
+            drbg: &mut *drbg,
+        };
+        conn.drive(*t, ep, &mut env, None);
+    }
+    ep.skips[first..]
+        .iter()
+        .zip(&ep.lists[first..])
+        .map(|(skip, (_, l))| (*skip, l.clone()))
+        .collect()
+}
+
+/// A dial to a peer with a candidate address the node has no route for (an IPv6 address on a node with no IPv6
+/// interface) leaves that address out before anything chooses among the candidates (pinc#804): the endpoint is given
+/// the relay path, and no later try is skipped as if the path were not the one the dial took or sent nowhere. With no
+/// record the candidates are the hint and the home relay, and with no round trip known the later sends take one of
+/// them each, the hint included unless it is left out.
+#[test]
+fn a_dial_leaves_out_an_address_the_node_has_no_route_for_in_every_try() {
+    big_stack(|| {
+        let (mut conn, mut ep, mut drbg, mut t, hub, _) = home_up();
+        ep.v4_only = true;
+        conn.dial(t, &mut ep, hub, b"pinc/hub", Role::Hub, &[]).unwrap();
+        let v6: SocketAddr = "[2001:db8::2]:4433".parse().unwrap();
+        let peer = id(&ed(0x79));
+        let relay_path = conn.path_addr(1, &peer);
+        let dial = conn.dial(t, &mut ep, peer, b"app/1", Role::Other, &[v6]).unwrap();
+        assert_eq!(dial, SessionId(2));
+        let dialed: Vec<_> = ep.connects.iter().skip(1).cloned().collect();
+        assert_eq!(
+            dialed,
+            vec![vec![relay_path]],
+            "the dial went to the routable candidate"
+        );
+        let tries = retries(&mut conn, &mut ep, &mut drbg, &mut t, 4);
+        assert!(
+            tries.iter().all(|(skip, list)| !skip && !list.contains(&v6)),
+            "a retry skipped the path the dial took or named the address with no route: {tries:?}"
+        );
+    });
+}
+
+/// The same dial while an older session with the peer is quiet: the endpoint then makes a probe, which takes any
+/// address and only fails when it lapses, so it must be given the routable address from the start, and the retries
+/// that follow name the path the lapse will connect on.
+#[test]
+fn a_quiet_parent_probe_is_given_only_the_addresses_the_node_has_a_route_for() {
+    big_stack(|| {
+        let (mut conn, mut ep, mut drbg, mut t, hub, _) = home_up();
+        ep.v4_only = true;
+        ep.probe = true;
+        conn.dial(t, &mut ep, hub, b"pinc/hub", Role::Hub, &[]).unwrap();
+        let v6: SocketAddr = "[2001:db8::2]:4433".parse().unwrap();
+        let peer = id(&ed(0x79));
+        let relay_path = conn.path_addr(1, &peer);
+        conn.dial(t, &mut ep, peer, b"app/1", Role::Other, &[v6]).unwrap();
+        let dialed: Vec<_> = ep.connects.iter().skip(1).cloned().collect();
+        assert_eq!(
+            dialed,
+            vec![vec![relay_path]],
+            "the probe was given an address with no route"
+        );
+        let tries = retries(&mut conn, &mut ep, &mut drbg, &mut t, 4);
+        assert!(
+            tries.iter().all(|(skip, _)| !skip),
+            "a retry after the probe sent nowhere: {tries:?}"
+        );
+    });
+}
+
+/// The answer to a lookup names an address the node has no route for beside the peer's relay: neither the paths it adds
+/// to the dial nor the retries that choose among the candidates name it.
+#[test]
+fn a_record_with_an_address_the_node_has_no_route_for_adds_no_path_for_it_and_no_retry_takes_it() {
+    big_stack(|| {
+        let (mut conn, mut ep, mut drbg, mut t, hub, other) = home_up();
+        ep.v4_only = true;
+        let hub_udp: SocketAddr = "203.0.113.10:4433".parse().unwrap();
+        conn.dial(t, &mut ep, hub, b"pinc/hub", Role::Hub, &[hub_udp]).unwrap();
+        let peer_kp = ed(0x79);
+        let peer = id(&peer_kp);
+        let dial = conn.dial(t, &mut ep, peer, b"app/1", Role::Other, &[]).unwrap();
+        let v6: SocketAddr = "[2001:db8::2]:4433".parse().unwrap();
+        let mut rec = vec![0u8; MAX_RECORD_LEN];
+        let fields = RecordFields {
+            home: other,
+            seq: 1,
+            reach: Reach::Public,
+            addrs: &[v6],
+            hints: b"",
+        };
+        let n = record::sign(&peer_kp, &fields, &mut rec).unwrap();
+        let mut out = [0u8; 1500];
+        let n = Datagram::DnsReply {
+            peer,
+            answer: DnsAnswer::Record(&rec[..n]),
+        }
+        .encode(&mut out)
+        .unwrap();
+        t += 40 * MS;
+        assert!(conn.handle_udp(t, hub_udp, &out[..n]));
+        let mut env = Env {
+            provider: &Software,
+            now: t,
+            drbg: &mut drbg,
+        };
+        conn.drive(t, &mut ep, &mut env, None);
+        let tries = retries(&mut conn, &mut ep, &mut drbg, &mut t, 4);
+        let named: Vec<_> = ep.lists.iter().filter(|(s, _)| *s == dial).collect();
+        assert!(named.len() > 2, "the answer and the retries each set paths: {named:?}");
+        assert!(
+            named.iter().all(|(_, l)| !l.contains(&v6)),
+            "a path to the address with no route was named: {named:?}"
+        );
+        assert!(
+            tries.iter().all(|(skip, l)| !skip || !l.is_empty()),
+            "a retry skipped the primary path and named none: {tries:?}"
+        );
+    });
+}
+
+/// A hub dial that goes to one UDP address first (a restarted node, or one that started more than 10 s ago) takes the
+/// first the node can route to, not the first listed.
+#[test]
+fn a_restarted_hub_dial_goes_to_the_first_udp_address_the_node_can_route_to() {
+    big_stack(|| {
+        let (mut conn, mut ep, _, mut t, hub, _) = home_up();
+        ep.v4_only = true;
+        t += 20 * SEC;
+        let v6: SocketAddr = "[2001:db8::10]:4433".parse().unwrap();
+        let v4: SocketAddr = "203.0.113.10:4433".parse().unwrap();
+        conn.dial(t, &mut ep, hub, b"pinc/hub", Role::Hub, &[v6, v4]).unwrap();
+        assert_eq!(
+            ep.connects,
+            vec![vec![v4]],
+            "the first flight went to an address with no route"
+        );
+    });
+}
+
 /// A pending dial that ended drops its lookup, however many end in one drive (the table holds as many as there are
 /// lookups, not eight).
 #[test]
@@ -348,6 +531,10 @@ fn a_relay_datagram_does_not_end_the_restart_defer_of_the_home_carrier() {
             dials: 2,
             gone: false,
             lists: Vec::new(),
+            skips: Vec::new(),
+            connects: Vec::new(),
+            v4_only: false,
+            probe: false,
         };
         let mut drbg = Drbg::new(&[0x63; 32]);
         // A tunnelled packet from the relay: a relay control datagram, the kind a quiet node still hears.

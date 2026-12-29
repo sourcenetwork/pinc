@@ -564,6 +564,7 @@ mod tests {
                 heard_any: 0,
                 pulse_due: false,
                 last_app: 0,
+                last_write: 0,
                 sub: false,
                 answered: false,
                 transport: pinc_transport::conn::Stats::default(),

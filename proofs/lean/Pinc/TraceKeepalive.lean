@@ -43,7 +43,7 @@ def replayEvent (j : J) : Except String Unit := do
   | "plan" =>
     let x : Inputs := {
       role := ← roleOf (← strF j "role"), dialer := ← boolF j "dialer", direct := ← boolF j "direct",
-      now := ← time j "now", lastTx := ← time j "tx", lastRx := ← time j "rx", lastApp := ← time j "app",
+      now := ← time j "now", lastTx := ← time j "tx", pathLast := ← time j "pl", lastApp := ← time j "app",
       quietUntil := ← time j "qu", inFlight := ← boolF j "flight" }
     let p := plan x
     check (p.ping == (← optTime j "ping")) s!"ping: the model computes {repr p.ping}"

@@ -589,6 +589,16 @@ pub enum Command<'c, S = pinc_transport::stream::NoSource> {
         /// When the carrier last heard anything, 0 when it is not open.
         at: u64,
     },
+    /// A packet of another session, one the local application wrote on, left through this session's tunnel at `at`: a
+    /// hub session carries the packets of the members that reach each other through the hub. For a hub session this
+    /// node dialed it counts as the application's use of the session, as a write of the dialing side does, so the
+    /// session keeps its direct path while the hub tunnels for it. Any other session ignores it.
+    Tunnelled {
+        /// The session.
+        session: SessionId,
+        /// When the packet left, in the endpoint's clock.
+        at: u64,
+    },
     /// Mark a session as carrying broadcast traffic, which is flushed after the others.
     SetGossip {
         /// The session.
@@ -716,6 +726,9 @@ pub struct SessionStats {
     /// When the application last moved data on the session, in the endpoint's clock (a quiet role's small control
     /// writes do not count).
     pub last_app: u64,
+    /// When the local application last wrote on the session (stream data or a datagram, of any size and role), in the
+    /// endpoint's clock; 0 before the first. What the peer sends does not move it.
+    pub last_write: u64,
     /// This is a sub-session of another session to the same peer.
     pub sub: bool,
     /// The peer was heard on the session since the application was told of it, or before ([`Event::Answered`]). A
