@@ -3,7 +3,8 @@
 (* The time the facade asks of a host's platform, as the code computes it: *)
 (* crates/pinc/src/platform.rs (`HostInstant for u64`: `add`, `since`;     *)
 (* `ns_to_ms`; `HostInstant for std::time::Instant`: `add`) and            *)
-(* crates/pinc/src/drive.rs (`Shared::now`, `Shared::instant`, `T0`).     *)
+(* crates/pinc/src/drive.rs (`first_instant`, `Shared::now`,               *)
+(* `Shared::instant`, `T0`).                                               *)
 (*                                                                         *)
 (* Instants of the u64 platform are words of U64.tla at a width of BITS    *)
 (* bits (64 in the trace check, 4 in the model check), so the saturation   *)
@@ -62,10 +63,12 @@ NsToMs(ns) == DivSmall(Shr(ns, 6), 15625)
 \* a * 10^6, exact below 2^80
 Mega(a) == Shl(MulSmall(a, 15625), 6)
 
-\* drive.rs: `now()` = T0.saturating_add(u64::try_from(platform.now().since(start).as_nanos()).unwrap_or(MAX))
-NowAt(p, s) == SatAddW(T0, Narrow(USince(p, s)))
-\* drive.rs: `instant(at)` = start.add(Duration::from_nanos(at.saturating_sub(T0)))
-InstAt(at, s) == UAdd(s, SatSubW(at, T0))
+\* drive.rs: `first_instant(wall)`, the endpoint's first time: the wall clock w when it was built, at least T0
+First(w) == IF Lt(T0, w) THEN w ELSE T0
+\* drive.rs: `now()` = first.saturating_add(u64::try_from(platform.now().since(start).as_nanos()).unwrap_or(MAX))
+NowAt(p, s, w) == SatAddW(First(w), Narrow(USince(p, s)))
+\* drive.rs: `instant(at)` = start.add(Duration::from_nanos(at.saturating_sub(first)))
+InstAt(at, s, w) == UAdd(s, SatSubW(at, First(w)))
 
 \* Durations of the Instant loop
 ZeroD == [s |-> Zero, n |-> 0]

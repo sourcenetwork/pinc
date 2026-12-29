@@ -91,6 +91,7 @@ HpkOf(m) == IF m.form = "full" THEN Hash(m.pk) ELSE m.pk
 MPairs(m, rec) ==
     <<<<m.e, rec.e>>, <<m.ct, rec.ct>>, <<m.echo, rec.echo>>>>
     \o (IF m.ty = "Init" THEN <<<<HpkOf(m), rec.hpk>>, <<m.pk, rec.pk>>>> ELSE <<>>)
+    \o (IF m.ty = "Hello" THEN <<<<m.pk, rec.pk>>>> ELSE <<>>)
 TidsOK(tids, ids) == Len(tids) = Len(ids) /\ \A j \in DOMAIN ids : tids[j] = TidT(ids[j])
 MsgOK(m, rec) ==
     /\ rec.ty = m.ty
@@ -108,7 +109,7 @@ Forge(b, fld, mid) ==
       [] fld = "of" -> [b EXCEPT !.of = Off(A)]
       [] fld = "cr" -> [b EXCEPT !.cr = Cr(A)]
       [] fld = "e" -> [b EXCEPT !.e = Pub(<<"x", A, mid>>)]
-      [] fld = "pk" -> [b EXCEPT !.pk = IF b.form = "full" THEN EK(<<"x", A, mid>>) ELSE Hash(EK(<<"x", A, mid>>))]
+      [] fld = "pk" -> [b EXCEPT !.pk = IF b.form = "short" THEN Hash(EK(<<"x", A, mid>>)) ELSE EK(<<"x", A, mid>>)]
       [] fld = "ct" -> [b EXCEPT !.ct = Ct(<<"m", A, mid>>, EK(A))]
       [] fld = "sealed" -> [b EXCEPT !.sealed = BadBlob]
       [] fld = "tid" -> [b EXCEPT !.tid = TidT(1000000 + mid)]

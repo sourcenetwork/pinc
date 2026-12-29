@@ -16,6 +16,7 @@
 (*   CallEarly(e), CallEst(e)  the early keys or the established event of  *)
 (*                       mark e assigned;                                  *)
 (*   CallFail(f)         fail with the failure of code f;                  *)
+(*   CallDiscard         discard;                                          *)
 (*   CallPoll(out)       poll, which handed out out (PollOut's triple).    *)
 (* The state is the record of the code (OutboxOps.tla), which the test     *)
 (* reads through the probe after every call and compares field by field.  *)
@@ -51,6 +52,7 @@ CallEarly(e) == ob' = SetEarly(ob, e)
 CallEst(e) == ob' = SetEst(ob, e)
 CallRR == ob' = SetRR(ob)
 CallFail(f) == ob' = Fail(ob, f)
+CallDiscard == ob' = Discard(ob)
 CallPoll(out) == out = PollOut(ob) /\ ob' = PollNext(ob)
 
 Next ==
@@ -65,6 +67,7 @@ Next ==
     \/ \E e \in ESTS : CallEst(e)
     \/ CallRR
     \/ \E f \in FAILS : CallFail(f)
+    \/ CallDiscard
     \/ \E out \in Outs : CallPoll(out)
 Spec == Init /\ [][Next]_ob
 

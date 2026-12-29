@@ -29,13 +29,14 @@ Table0(k) == [j \in 0..(k - 1) |-> Free]
 Min2(a, b) == IF a <= b THEN a ELSE b
 MinOf(S) == CHOOSE x \in S : \A y \in S : x <= y
 
-\* unrouted: the size floor of each first message type (a Hello has the length of the shortest one there is); any
-\* other type starts nothing
+\* unrouted: the size floor of each first message type (a Hello's is a full Initial's: both
+\* carry an ML-KEM-768 encapsulation key); any other type starts nothing
 First(kind) == kind \in {1, 2, 6}
 Floor(kind, full, short, hello) == CASE kind = 1 -> full [] kind = 2 -> short [] kind = 6 -> hello [] OTHER -> 0
 \* a forgery of this type is one the responder would only reject, or not answer at all (a short Initial of a prekey
-\* this node does not hold, a Hello whose ticket does not open or whose message does not parse): the endpoint answers
-\* it without a session, and it takes no half-open slot
+\* this node does not hold, a Hello whole in its first packet whose ticket does not open or that does not parse): the
+\* endpoint answers it without a session, and it takes no half-open slot. A Hello whose first packet holds a part of it
+\* cannot be told from a genuine one yet: it goes to the cap as a full Initial does
 Forged(kind) == kind \in {2, 6}
 \* admitted: the datagram meets the floor, and fewer than max sessions are counted unless the flight is exempt
 \* (resume: the Hello is whole in its first packet, names a registered protocol and an unused ticket that opens; or a

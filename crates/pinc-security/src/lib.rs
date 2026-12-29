@@ -1,7 +1,8 @@
 //! The PINC hybrid post-quantum handshake as SANS-IO state machines, with the key schedule and record protection.
 //!
 //! [`Initiator`] and [`Responder`] run the full handshake (X25519 plus ML-KEM-768, mutual authentication with any
-//! [`pinc_crypto::IdentityAlg`]), the prekey short Initial, and resumption, with 0-RTT keys for a side that opts in.
+//! [`pinc_crypto::IdentityAlg`]), the prekey short Initial, and resumption (a ticket's key with both exchanges run
+//! again), with 0-RTT keys for a side that opts in.
 //! They take received bytes, the current time and a caller-owned [`pinc_crypto::Drbg`], and they hand out messages to
 //! send, key operations for the host to perform ([`KeyRequest`], so a TPM or HSM can hold the long-term keys) and
 //! events. The wire layout of every message is in [`message`]; the labels are in [`labels`].

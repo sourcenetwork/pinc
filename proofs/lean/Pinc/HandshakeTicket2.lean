@@ -90,7 +90,7 @@ theorem rreply_origin {K C : Nat} {g : G} (hr : Reach K C g) (h4 : Inv4 g) (m : 
     rcases (h3.rc r).resFlag hres with h | h
     · exact Or.inl h
     · exact Or.inr ⟨h, hres⟩)
-  obtain ⟨p, e, h1, h2, -, -, -, h6, -, h8, h9, -, -, -, -, -, -, -, -, h18⟩ := hrd
+  obtain ⟨p, e, q, h1, h2, -, -, -, h6, -, h8, h9, -, -, -, -, -, -, -, -, h18⟩ := hrd
   rw [← hceq, hconf', h18] at hconf
   obtain ⟨hk1, hk2⟩ := conf_inj hconf
   simp only [cfk.injEq] at hk1
@@ -101,7 +101,7 @@ theorem rreply_origin {K C : Nat} {g : G} (hr : Reach K C g) (h4 : Inv4 g) (m : 
   have h2' := h2
   rw [← hthr'] at h2'
   simp only [RrThr, thR.injEq] at h2'
-  obtain ⟨hthh, hbb, hsc, hme, hmcr⟩ := h2'
+  obtain ⟨hthh, hbb, hsc, hme, -, hmcr⟩ := h2'
   have hbp : t.psk = p := by
     have := hb.symm.trans hbb
     rw [hthh] at this

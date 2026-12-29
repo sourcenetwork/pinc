@@ -910,6 +910,7 @@ fn a_full_handshake_run_allocates_nothing() {
                         prekey: &prekey,
                         peer_has_prekey: false,
                         ticket: None,
+                        ticket_lifetime_s: 86_400,
                         early_data: false,
                         credit: pinc_security::CreditRecord::NONE,
                     },

@@ -32,7 +32,7 @@ use crate::addr::NodeAddr;
 use crate::carrier::CarrierKind;
 use crate::carriers::{CarrierFns, Carriers, NoCarriers, Relay};
 use crate::conn::{Connection, Incoming};
-use crate::drive::{RoleEnd, Shared, T0};
+use crate::drive::{RoleEnd, Shared, first_instant};
 pub use crate::engine::AllowAll;
 pub use crate::engine::{Admit as Admission, Direction};
 use crate::engine::{Core, CoreConfig, Try};
@@ -45,7 +45,7 @@ use crate::node::RELAYS;
 use crate::platform::{HostInstant, Platform, System, ns_to_ms};
 use crate::protocol::{Protocol, Registered};
 use crate::role::RoleSpec;
-use crate::start::{PortMapping, build, interfaces};
+use crate::start::{PortMapping, Resumption, build, interfaces};
 
 mod discovery;
 #[cfg(test)]
@@ -85,6 +85,7 @@ impl Pinc {
             mtu: 1500,
             recv_buffer: 0,
             early_data: false,
+            resumption: Resumption::DEFAULT,
             local: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
             carriers: NoCarriers,
             hub: false,
@@ -113,6 +114,7 @@ pub struct Builder<S = SoftwareStore, D = NoDiscovery, A = AllowAll, C = NoCarri
     mtu: u16,
     recv_buffer: usize,
     early_data: bool,
+    resumption: Resumption,
     local: SocketAddr,
     carriers: C,
     hub: bool,
@@ -167,6 +169,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
             early_data: self.early_data,
+            resumption: self.resumption,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -241,6 +244,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
             early_data: self.early_data,
+            resumption: self.resumption,
             local: self.local,
             carriers: CarrierFns::new(open, read, write, close),
             hub: self.hub,
@@ -266,6 +270,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
             early_data: self.early_data,
+            resumption: self.resumption,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -300,6 +305,26 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
     #[must_use]
     pub const fn early_data(mut self, on: bool) -> Self {
         self.early_data = on;
+        self
+    }
+
+    /// How long after a full handshake two endpoints may keep resuming their sessions (default 24 h, whole seconds). A
+    /// resumed handshake is cheaper: the ticket stands for the signatures and the long-term keys. No ticket this
+    /// endpoint gives or keeps outlives the full handshake its chain of sessions began with by more than this, so a
+    /// peer that redials for ever still proves its identity key once per lifetime. Each endpoint holds the other to its
+    /// own setting: the shorter of the two counts. Under a second turns resumption off.
+    #[must_use]
+    pub fn ticket_lifetime(mut self, lifetime: Duration) -> Self {
+        self.resumption.lifetime_s = u32::try_from(lifetime.as_secs()).unwrap_or(u32::MAX);
+        self
+    }
+
+    /// How many tickets this endpoint gives with each session, 0 to 4 (default 1; more counts as 4). A ticket is good
+    /// for one redial, which brings new ones. Endpoints of this crate keep the newest ticket of a peer and protocol, so
+    /// 1 serves them. With 0 it gives none, and every dial to this endpoint is a full handshake.
+    #[must_use]
+    pub const fn tickets_per_session(mut self, count: u8) -> Self {
+        self.resumption.tickets = count;
         self
     }
 
@@ -350,6 +375,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
             early_data: self.early_data,
+            resumption: self.resumption,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,
@@ -494,6 +520,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             mtu,
             recv_buffer,
             early_data,
+            resumption,
             local,
             carriers,
             hub,
@@ -527,6 +554,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             mtu,
             recv_buffer,
             early_data,
+            resumption,
             locals: interfaces(local),
             relays: relays.clone(),
             hub,
@@ -535,10 +563,12 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
             connect_timeout: u64::try_from(connect_timeout.as_nanos()).unwrap_or(u64::MAX),
             port_mapping,
         };
-        let core = build(cfg, T0, ns_to_ms(wall))?;
-        // The relay's clock is the wall clock; the endpoint's counts the same time from its own first instant.
-        let origin = if role_active { wall } else { 0 };
-        let role = role.build(core.identity(), local, crate::drive::role_clock(origin, T0))?;
+        let core = build(cfg, first_instant(wall), ns_to_ms(wall))?;
+        let role = role.build(
+            core.identity(),
+            local,
+            crate::drive::role_clock(wall, first_instant(wall)),
+        )?;
         Ok((
             Parts {
                 node,
@@ -547,7 +577,7 @@ impl<K: KeyStore, D: Discovery, A: Admission, C: Carriers<Pf>, Q: RoleSpec<K>, P
                 home: relays.first().map_or(node, |r| r.id),
                 relays,
                 max_message: limits.topic_message,
-                origin,
+                wall,
             },
             carriers,
             role,
@@ -569,14 +599,14 @@ struct Parts<D> {
     relays: Vec<Relay>,
     max_message: usize,
     home: NodeId,
-    /// The wall clock at the endpoint's first instant, which the relay role's clock counts from; 0 without a role.
-    origin: u64,
+    /// The wall clock at the endpoint's first instant; 0 when the host does not know it.
+    wall: u64,
 }
 
 impl<D> Parts<D> {
     fn finish<H: Hosted>(self, host: H, core: Core<H::Keys, H::Access>, local: SocketAddr, gso: usize) -> Inner<H, D> {
         Inner {
-            shared: Rc::new(Shared::new(host, core, local, gso, self.relays.clone(), self.origin)),
+            shared: Rc::new(Shared::new(host, core, local, gso, self.relays.clone(), self.wall)),
             node: self.node,
             public: self.public,
             discovery: self.discovery,
@@ -958,6 +988,39 @@ mod tests {
         fn admit(&self, _peer: &NodeId, _alpn: &[u8], _dir: Direction) -> bool {
             false
         }
+    }
+
+    /// The resumption settings stay as given through every later choice of the builder, those that change its type
+    /// included; a lifetime too long to write in a ticket is the longest one that can be.
+    #[test]
+    fn the_resumption_settings_survive_the_rest_of_the_builder() {
+        let day = 86_400;
+        let b = Pinc::builder_on(TestPlatform);
+        assert_eq!(
+            b.resumption,
+            Resumption {
+                tickets: 1,
+                lifetime_s: day
+            }
+        );
+        let b = b.ticket_lifetime(Duration::from_millis(7_900)).tickets_per_session(3);
+        let want = Resumption {
+            tickets: 3,
+            lifetime_s: 7,
+        };
+        let b = b
+            .identity(Identity::generate_with(&[3; 32]).unwrap())
+            .alpn(b"t".to_vec())
+            .discovery(NoDiscovery)
+            .carriers(
+                async |_: &Relay, _: CarrierKind| -> Result<(), Infallible> { Ok(()) },
+                async |(): &(), v: Vec<u8>| -> (Result<usize, Infallible>, Vec<u8>) { (Ok(0), v) },
+                async |(): &(), v: Vec<u8>, _: usize| -> (Result<usize, Infallible>, Vec<u8>) { (Ok(0), v) },
+                async |(): ()| {},
+            )
+            .acp(Refuse);
+        assert_eq!(b.resumption, want);
+        assert_eq!(b.ticket_lifetime(Duration::MAX).resumption.lifetime_s, u32::MAX);
     }
 
     /// The access hook is asked even while the endpoint's core is borrowed (a check made from inside a section of

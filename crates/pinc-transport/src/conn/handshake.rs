@@ -992,8 +992,8 @@ impl Handshake {
 
     pub(crate) fn retire_machine(&mut self) {
         match machine_of(&mut self.machine) {
-            Some(Machine::Client(m)) => m.shed(),
-            Some(Machine::Server(m)) => m.shed(),
+            Some(Machine::Client(m)) => m.end(),
+            Some(Machine::Server(m)) => m.end(),
             None => return,
         }
         #[cfg(feature = "alloc")]

@@ -5,7 +5,7 @@ import Pinc.TicketsWire
 
 `ClientTickets` of `pinc-security/src/tickets.rs`: `N` optional slots and a clock. It holds one ticket per peer (the
 newest replaces the older, `insert`), at most `N` peers (a new peer takes an empty slot, else an expired one, else the
-lowest stamp, `victim`). `accept_batch` is `insert` for each ticket of a batch, so the last ticket of a batch is the
+lowest stamp, `victim`). `accept_batch` is `insert` for each unexpired ticket of a batch, so the last of them is the
 one kept; `take` drops the expired tickets and then removes and returns the peer's ticket if its ALPN matches;
 `export` writes the newest at most `max` unexpired tickets, oldest first; `restore` checks the whole input before it
 stores anything and then inserts every entry that has not expired. The clock is a `wrapping_add` counter: the model
@@ -29,8 +29,12 @@ def cInsert (st : Store) (tk : Tk) (now : Nat) : Store :=
   | some i => ⟨st.slots.set i (some ⟨tk, st.clock + 1⟩), st.clock + 1⟩
   | none => ⟨st.slots, st.clock + 1⟩
 
-/-- `ClientTickets::accept_batch`: `insert` for each ticket in order. -/
-def acceptBatch (st : Store) (tks : List Tk) (now : Nat) : Store := tks.foldl (fun s t => cInsert s t now) st
+/-- `insert` for each ticket in order. -/
+def insertAll (st : Store) (tks : List Tk) (now : Nat) : Store := tks.foldl (fun s t => cInsert s t now) st
+
+/-- `ClientTickets::accept_batch`: `insert` for each ticket in order that has not expired on arrival. -/
+def acceptBatch (st : Store) (tks : List Tk) (now : Nat) : Store :=
+  insertAll st (tks.filter fun t => decide (now ≤ t.expiry)) now
 
 /-- The expired tickets are dropped. -/
 def dropExpired (now : Nat) (l : Slots) : Slots :=
@@ -369,39 +373,50 @@ theorem client_invariants {N : Nat} {st : Store} (h : CReach N st) :
 
 /-! ## accept_batch -/
 
-theorem acceptBatch_snoc (st : Store) (tks : List Tk) (t : Tk) (now : Nat) :
-    acceptBatch st (tks ++ [t]) now = cInsert (acceptBatch st tks now) t now := by
-  simp [acceptBatch, List.foldl_append]
+theorem insertAll_snoc (st : Store) (tks : List Tk) (t : Tk) (now : Nat) :
+    insertAll st (tks ++ [t]) now = cInsert (insertAll st tks now) t now := by
+  simp [insertAll, List.foldl_append]
 
-theorem acceptBatch_invariants :
+theorem insertAll_invariants :
     ∀ (tks : List Tk) (st : Store) (n now : Nat), st.slots.length = n → OnePerPeer st → StampInv st →
-      (acceptBatch st tks now).slots.length = n ∧ OnePerPeer (acceptBatch st tks now) ∧
-      StampInv (acceptBatch st tks now) ∧ (acceptBatch st tks now).clock = st.clock + tks.length := by
+      (insertAll st tks now).slots.length = n ∧ OnePerPeer (insertAll st tks now) ∧
+      StampInv (insertAll st tks now) ∧ (insertAll st tks now).clock = st.clock + tks.length := by
   intro tks
   induction tks with
-  | nil => intro st n now hl ho hs; exact ⟨hl, ho, hs, by simp [acceptBatch]⟩
+  | nil => intro st n now hl ho hs; exact ⟨hl, ho, hs, by simp [insertAll]⟩
   | cons t tks ih =>
     intro st n now hl ho hs
-    have : acceptBatch st (t :: tks) now = acceptBatch (cInsert st t now) tks now := rfl
+    have : insertAll st (t :: tks) now = insertAll (cInsert st t now) tks now := rfl
     rw [this]
     obtain ⟨h1, h2, h3, h4⟩ := ih (cInsert st t now) n now (by rw [cInsert_length]; exact hl)
       (cInsert_onePerPeer ho t now) (cInsert_stamps hs t now)
     exact ⟨h1, h2, h3, by rw [h4, cInsert_clock]; simp; omega⟩
 
 /-- `Tickets.accept_batch_last_kept`: after a batch of tickets of one peer into a store with a slot, exactly one slot
-holds a ticket of that peer, and it is the last ticket of the batch, stamped with the clock value of its insertion. -/
+holds a ticket of that peer, and it is the last ticket of the batch that has not expired, stamped with the clock value
+of its insertion (the expired tickets take no stamp). -/
 theorem accept_batch_last_kept {st : Store} {n : Nat} (hl : st.slots.length = n) (hn : n ≠ 0) (ho : OnePerPeer st)
-    (hs : StampInv st) {p : Peer} {tks : List Tk} (hp : ∀ t ∈ tks, t.peer = p) {t : Tk} (htp : t.peer = p) (now : Nat) :
-    ∃ i : Nat, (acceptBatch st (tks ++ [t]) now).slots[i]? = some (some (Slot.mk t (st.clock + tks.length + 1))) ∧
+    (hs : StampInv st) {p : Peer} {tks : List Tk} {t : Tk} (htp : t.peer = p) {now : Nat} (ht : now ≤ t.expiry) :
+    ∃ i : Nat, (acceptBatch st (tks ++ [t]) now).slots[i]? =
+        some (some (Slot.mk t (st.clock + (tks.filter fun t => decide (now ≤ t.expiry)).length + 1))) ∧
       ∀ (k : Nat) (s : Slot), (acceptBatch st (tks ++ [t]) now).slots[k]? = some (some s) → s.peer = p → k = i := by
-  have _ := hp
-  rw [acceptBatch_snoc]
-  obtain ⟨h1, h2, h3, h4⟩ := acceptBatch_invariants tks st n now hl ho hs
-  have hne : (acceptBatch st tks now).slots ≠ [] := by
+  have hf : acceptBatch st (tks ++ [t]) now =
+      cInsert (insertAll st (tks.filter fun t => decide (now ≤ t.expiry)) now) t now := by
+    simp [acceptBatch, List.filter_append, ht, insertAll_snoc]
+  rw [hf]
+  obtain ⟨h1, h2, h3, h4⟩ := insertAll_invariants (tks.filter fun t => decide (now ≤ t.expiry)) st n now hl ho hs
+  have hne : (insertAll st (tks.filter fun t => decide (now ≤ t.expiry)) now).slots ≠ [] := by
     intro e; rw [e] at h1; simp at h1; exact hn h1.symm
   obtain ⟨i, hi⟩ := cInsert_places hne t now
   refine ⟨i, by rw [h4] at hi; exact hi, fun k s hk hsp => ?_⟩
   exact cInsert_onePerPeer h2 t now k i s _ hk hi (by rw [hsp]; exact htp.symm)
+
+/-- `Tickets.accept_batch_expired`: a batch of tickets that have all expired on arrival changes nothing. -/
+theorem accept_batch_expired (st : Store) {tks : List Tk} {now : Nat} (h : ∀ t ∈ tks, t.expiry < now) :
+    acceptBatch st tks now = st := by
+  have : (tks.filter fun t => decide (now ≤ t.expiry)) = [] := by
+    simpa [List.filter_eq_nil_iff] using h
+  simp [acceptBatch, this, insertAll]
 
 /-- `Tickets.client_len`: a client store has `N` slots, so it holds at most `N` tickets, one per peer; `N = 0` stores
 nothing. -/
@@ -433,6 +448,7 @@ end Pinc.Tickets
 #audit_axioms Pinc.Tickets.take_twice
 #audit_axioms Pinc.Tickets.take_alpn
 #audit_axioms Pinc.Tickets.accept_batch_last_kept
+#audit_axioms Pinc.Tickets.accept_batch_expired
 #audit_axioms Pinc.Tickets.client_len
 #audit_axioms Pinc.Tickets.client_zero
 #audit_axioms Pinc.Tickets.client_one_per_peer

@@ -25,7 +25,7 @@
 //! its creation (30 s, 60 s once it answered as a responder) and `poll_timeout` is the earliest deadline (none while
 //! stalled), a timer call leaves no session at or past its end, one tick past its life, and a session leaves the count
 //! only by being established or freed. A first packet is admitted only when it meets the floor of its type (1200
-//! bytes for a full Initial, 464 for a short one, 93 for a Hello), the owed sessions leave room, and it resumes or the
+//! bytes for a full Initial and a Hello, 464 for a short Initial), the owed sessions leave room, and it resumes or the
 //! count is under the cap, which is 256 or half the room the host left, rounded up, when that is less. A short Initial
 //! or a Hello that the responder would only reject, or not answer, is decided without a session (admitted 2, answered
 //! with a reject, or 3, dropped) and takes no slot. The genuine dialer in these runs holds a live prekey and ticket,

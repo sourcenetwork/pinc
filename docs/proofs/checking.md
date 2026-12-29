@@ -150,13 +150,13 @@ By `scripts/proofs.sh` (the `== proofs` step of `scripts/gate.sh`):
   draws random behaviours, so neither covers the graph.
   The second component is the half-open cap: `MbtHalfOpen.tla` takes the admission and expiry operators of
   `HalfOpenOps.tla` at the code's real cap, 256 (a plain constant, not a parameter of a type, so no probe with a
-  small cap), with `CallFlood(t, kind, len, dec)` (a forged first flight from a new source, `dec` the endpoint's record of its decision: made, refused, or dropped by the screening, so a short Initial's floor and a Hello's are told apart) and `CallTimer(t)`, and
+  small cap), with `CallFlood(t, kind, len, dec)` (a forged first flight from a new source, `dec` the endpoint's record of its decision: made, refused, or dropped by the screening, so a short Initial's floor is told apart; a Hello here is the first part of one, which goes to the cap) and `CallTimer(t)`, and
   `tests/mbt_halfopen.rs` drives a real 300-slot endpoint, comparing the endpoint's own admission record, the count
   and the sessions held by creation time after every call. The state is the number of sessions made at each time (the
   slot is the free list's choice, which nothing the cap or the expiry reads depends on), so the graphs stay small:
   `MbtHalfOpen.cfg` (flights at 0 and 1, timers at 0 to 2, up to 3 made at time 1) has 1022 states inside the bound,
-  35770 edges, 1270 cases of 198960 calls; `MbtHalfOpen_back.cfg` (flights at 0 to 2, timers at 0 to 3, one made per
-  later time: a timer before a creation, a clock that stepped back) 1024 states, 53248 edges, 3055 cases of 445174
+  35770 edges, 2044 cases of 296886 calls; `MbtHalfOpen_back.cfg` (flights at 0 to 2, timers at 0 to 3, one made per
+  later time: a timer before a creation, a clock that stepped back) 1024 states, 53248 edges, 6120 cases of 836599
   calls (about 40 s together). Every call matched. They bite: a cap of 255 in the model, an expiry one step late,
   swapped floors and a screening drop recorded as a reject each fail. The calls that need a peer that answers (establishment, a resumption at the cap, a close,
   a stalled queue) stay with the trace check and `HalfOpen.tla`.

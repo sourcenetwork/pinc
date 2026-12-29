@@ -82,7 +82,7 @@ fn a_restore_counts_the_nodes_the_book_kept() {
     let seq = tail[tail.len() - 8..].to_vec();
     state.extend_from_slice(&entries);
     state.extend_from_slice(&seq);
-    let r = c.restore_state(1, &state).unwrap();
+    let r = c.restore_state(Some(1), &state).unwrap();
     assert_eq!(r.addresses, 1);
 }
 
@@ -121,7 +121,7 @@ fn a_restore_counts_a_node_the_state_names_twice_once() {
     }
     state.extend_from_slice(&entries);
     state.extend_from_slice(&seq);
-    assert_eq!(c.restore_state(1, &state).unwrap().addresses, 2);
+    assert_eq!(c.restore_state(Some(1), &state).unwrap().addresses, 2);
 }
 
 #[test]

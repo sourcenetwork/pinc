@@ -44,7 +44,10 @@ def replayEvent (j : J) : Except String Unit := do
     let ok ← boolF j "ok"
     check (ok == decide (pre.length ≤ cap)) s!"export into {cap} bytes: code {ok}, state of {pre.length} bytes"
   | "restore" =>
-    let now ← natF j "now"
+    -- a host without a clock takes no ticket: the model's time is then past every 8-byte expiry
+    let clock ← boolF j "clock"
+    let at_ ← natF j "now"
+    let now := if clock then at_ else 2 ^ 64
     let inp := toBytes (← natList (← field j "in"))
     let ok ← boolF j "ok"
     let res ← natList (← field j "res")

@@ -226,10 +226,10 @@ fn parse(b: &[u8]) -> Option<M> {
 }
 
 /// The tables after a restore of `inp` at `now`, and what the restore reports.
-fn apply(live: &mut M, inp: &M, now: u64) -> (usize, usize, usize) {
+fn apply(live: &mut M, inp: &M, now: Option<u64>) -> (usize, usize, usize) {
     let mut stored = 0;
     for t in &inp.tk {
-        if t.expiry >= now {
+        if now.is_some_and(|now| t.expiry >= now) {
             stored += 1;
             if let Some(i) = live.tk.iter().position(|o| (o.alg, o.node) == (t.alg, t.node)) {
                 live.tk.remove(i);
@@ -326,13 +326,18 @@ impl Run {
     }
 
     fn restore(&mut self, inp: &[u8]) -> bool {
+        self.restore_at(Some(self.now), inp)
+    }
+
+    /// A restore at `now`, or by a host without a clock.
+    fn restore_at(&mut self, now: Option<u64>, inp: &[u8]) -> bool {
         let pre = self.check_export();
         let want = parse(inp);
-        let r = self.ep.restore_state(self.now, inp);
+        let r = self.ep.restore_state(now, inp);
         assert_eq!(r.is_ok(), want.is_some(), "accepted exactly what the naive parse reads");
         let res = match (&r, want) {
             (Ok(rs), Some(inp_state)) => {
-                let (t, p, k) = apply(&mut self.live, &inp_state, self.now);
+                let (t, p, k) = apply(&mut self.live, &inp_state, now);
                 assert_eq!((rs.tickets, rs.peers, rs.prekeys), (t, p, k));
                 format!("[{t},{p},{k}]")
             }
@@ -348,7 +353,8 @@ impl Run {
         }
         let _ = writeln!(
             self.out,
-            r#"{{"t":"cs","op":"restore","now":{},"pre":{},"in":{},"ok":{},"res":{res},"post":{}}}"#,
+            r#"{{"t":"cs","op":"restore","clock":{},"now":{},"pre":{},"in":{},"ok":{},"res":{res},"post":{}}}"#,
+            now.is_some(),
             self.now,
             array(&pre),
             array(inp),
@@ -624,7 +630,7 @@ fn run(rng: &mut SplitMix64, id: u64, wide: bool, out: &mut String) {
                 r.restore(&d);
             }
             _ => {
-                r.restore(&good);
+                r.restore_at((step % 3 != 0).then_some(r.now), &good);
             }
         }
         if step % 5 == 4 {

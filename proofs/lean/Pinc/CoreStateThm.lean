@@ -250,6 +250,14 @@ theorem apTk_len (ct now : Nat) : ∀ (es tk : List TkT), tk.length ≤ ct → (
     · exact apTk_len ct now es _ (tkIns_len ct tk e h)
     · exact apTk_len ct now es tk h
 
+/-- A time past every expiry, the model of a restore without a clock, takes no ticket and keeps the ones there. -/
+theorem apTk_expired (ct now : Nat) : ∀ (es tk : List TkT), (∀ e ∈ es, tkExp e < now) → apTk ct now es tk = (tk, 0)
+  | [], _, _ => rfl
+  | e :: es, tk, h => by
+    have h1 : ¬ now ≤ tkExp e := Nat.not_le.mpr (h e (by simp))
+    simp only [apTk, h1, ite_false]
+    exact apTk_expired ct now es tk fun x hx => h x (by simp [hx])
+
 theorem krIns_len (cap : Nat) (kr : List (Node × Nat)) (e : Node × Nat) (h : kr.length ≤ cap) :
     (krIns cap kr e).1.length ≤ cap := by
   unfold krIns
@@ -492,6 +500,7 @@ end Pinc.CoreState
 #audit_axioms Pinc.CoreState.parse_prefix
 #audit_axioms Pinc.CoreState.parse_sizes
 #audit_axioms Pinc.CoreState.parse_checks
+#audit_axioms Pinc.CoreState.apTk_expired
 #audit_axioms Pinc.CoreState.restore_bounded
 #audit_axioms Pinc.CoreState.restore_atomic
 #audit_axioms Pinc.CoreState.restore_ok_iff

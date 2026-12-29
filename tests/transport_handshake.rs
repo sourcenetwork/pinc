@@ -349,7 +349,7 @@ fn the_dialing_side_gives_the_responder_a_ticket_to_resume_towards_it() {
         let mut issued: pinc_security::ServerTickets<4> = pinc_security::ServerTickets::new();
         let now = net.now;
         net.a
-            .with_env(now, |c, env| c.issue_tickets(env, &mut issued, 1, 3600))
+            .with_env(now, |c, env| c.issue_tickets(env, &mut issued, 1))
             .unwrap();
         assert_eq!(issued.len(), 1);
         assert!(
@@ -364,9 +364,7 @@ fn the_dialing_side_gives_the_responder_a_ticket_to_resume_towards_it() {
         let mut w2 = World::new(IdentityAlg::Ed25519);
         let mut fresh = setup(&mut w2, &mut sa2, &mut sb2, Link::new(44, Params::new(10 * MS)));
         let now = fresh.now;
-        let r = fresh
-            .a
-            .with_env(now, |c, env| c.issue_tickets(env, &mut issued, 1, 3600));
+        let r = fresh.a.with_env(now, |c, env| c.issue_tickets(env, &mut issued, 1));
         assert_eq!(r, Err(pinc_security::Failure::UnexpectedMessage));
     });
 }

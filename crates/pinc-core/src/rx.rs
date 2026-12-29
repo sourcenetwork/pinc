@@ -10,10 +10,12 @@
 //! half-open session of its own under the same id, up to four holders, so a forged flight never displaces the first.
 //! The candidate list can name the same slot twice, which only costs a second trial. An id no session holds can only
 //! start a session if the datagram is a first handshake message that meets its size floor
-//! (1200 bytes for a full Initial, 464 for a short one, 93 for a Hello) and fewer than 256 sessions are
+//! (1200 bytes for a full Initial and for a Hello, 464 for a short Initial) and fewer than 256 sessions are
 //! unauthenticated; a ticket resumption Hello is exempt from the count only when its ticket opens under this node's
 //! ticket store and is unused (single use), checked before any state is held, because that binder proves a past
-//! session. A short Initial and a Hello are screened first (`screen_first`): one the responder would only reject (a
+//! session. A Hello that arrives in parts (a path under its about 1,350 bytes, or a resend, which is cut to the minimum
+//! datagram) has no binder to check until its session has collected it, so it counts as a full Initial does. A short
+//! Initial and a Hello are screened first (`screen_first`): one the responder would only reject (a
 //! prekey or ticket this node does not hold) is answered by the endpoint without a session (`stateless`), one it would
 //! not answer at all is dropped, and neither takes a half-open slot. A first flight the cap refuses is answered with a
 //! retry token and nothing is kept for it (see `retry`); the flight that comes back behind a token that opens for its
@@ -42,7 +44,7 @@
 
 use core::net::SocketAddr;
 
-use pinc_security::message::{FULL_INITIAL_MIN, MAX_MESSAGE_LEN, MessageType, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
+use pinc_security::message::{FULL_INITIAL_MIN, MAX_MESSAGE_LEN, MessageType, SHORT_INITIAL_MIN};
 use pinc_security::responder::{Screen, screen_first};
 use pinc_security::{AeadSet, ConnId, Env, Failure};
 use pinc_transport::conn::{Connection, Drop, PathId, ServerParams, connect_limit};
@@ -393,9 +395,8 @@ ep_impl! {
             return;
         };
         let floor = match first.kind {
-            MessageType::Initial => FULL_INITIAL_MIN,
+            MessageType::Initial | MessageType::ResumeHello => FULL_INITIAL_MIN,
             MessageType::ShortInitial => SHORT_INITIAL_MIN,
-            MessageType::ResumeHello => RESUME_HELLO_MIN,
             _ => {
                 self.counters.dropped_in += 1;
                 return;
@@ -643,11 +644,17 @@ ep_impl! {
         self.retries.full()
     }
 
-    /// What the responder would do with the first message of `first`: a message that is not whole in its first packet
-    /// is dropped (a short Initial and a Hello are never longer than a datagram). Without a protocol registered
-    /// nothing is admitted either.
+    /// What the responder would do with the first message of `first`. One that is not whole in its first packet cannot
+    /// be judged yet: a short Initial is never longer than a datagram and is dropped, a Hello goes to the half-open cap
+    /// and its session judges it. Without a protocol registered nothing is admitted.
     fn screen(&mut self, now: u64, first: &First<'_>) -> Screen {
-        let (Some(message), Some(alpns)) = (first.message, self.alpn_list()) else { return Screen::Drop };
+        let Some(alpns) = self.alpn_list() else { return Screen::Drop };
+        let Some(message) = first.message else {
+            return match first.kind {
+                MessageType::ResumeHello => Screen::Admit { resume: false },
+                _ => Screen::Drop,
+            };
+        };
         let own = AeadSet::offer(self.provider.capabilities());
         screen_first(&mut self.stores, &alpns, own, now, first.kind, message)
     }

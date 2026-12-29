@@ -231,7 +231,7 @@ fn resumption_with_early_data_keeps_every_key_tracked() {
         net.hosts[a].cmd(now, Command::Close { session: sa, error: 0 });
         net.run_for(SEC_NS);
         net.hosts[a] = Host::new(reg, a, net.now);
-        net.hosts[a].ep.restore_state(net.now, &state[..n]).unwrap();
+        net.hosts[a].ep.restore_state(Some(net.now), &state[..n]).unwrap();
         let (peer, to, now) = (net.hosts[b].node, net.hosts[b].addr, net.now);
         let na = net.hosts[a]
             .events

@@ -34,6 +34,7 @@ pub(super) fn core() -> C {
         mtu: 1500,
         recv_buffer: 0,
         early_data: false,
+        resumption: crate::start::Resumption::DEFAULT,
         locals: vec!["127.0.0.1:1".parse().unwrap()],
         relays: Vec::new(),
         hub: false,

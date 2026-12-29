@@ -26,6 +26,7 @@ import Pinc.Tickets
 import Pinc.TicketsWire
 import Pinc.TicketsClient
 import Pinc.TicketsExport
+import Pinc.TicketChain
 import Pinc.PrekeyCache
 import Pinc.PrekeyRecency
 import Pinc.TraceStores

@@ -34,6 +34,7 @@ use std::net::SocketAddr;
 
 use pinc_core::{Answer, Command, Event, MAX_DATAGRAM, Query, Role, SessionId, TraceEvent, Transmit, Value};
 use pinc_crypto::Aead;
+use pinc_crypto::provider::KEM_ENCAPS_KEY_LEN;
 use pinc_security::message::ResumeHello;
 use pinc_security::{ConnId, CreditRecord, VERSION};
 use pinc_tests::*;
@@ -83,10 +84,11 @@ fn hello_naming(named: Option<[u8; 16]>, seed: u64) -> Vec<u8> {
         aead: Aead::ChaCha20Poly1305,
         tid,
         e,
+        ek: &[7; KEM_ENCAPS_KEY_LEN],
         binder,
         credit: CreditRecord::NONE,
     };
-    let mut buf = [0u8; 256];
+    let mut buf = [0u8; 2048];
     let mut w = Writer::new(&mut buf);
     hello.write(&mut w).unwrap();
     w.written().to_vec()

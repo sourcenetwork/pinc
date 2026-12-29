@@ -204,6 +204,7 @@ impl<'a> Rig<'a> {
                 prekey: &prekey,
                 peer_has_prekey: false,
                 ticket: None,
+                ticket_lifetime_s: 86_400,
                 path: PathId(1),
                 path_info: PathInfo::default(),
             },

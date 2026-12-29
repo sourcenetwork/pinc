@@ -6,6 +6,7 @@
 //! two directional application secrets of a session; the record keys derive from them.
 
 use pinc_crypto::{Aead, CryptoError, Drbg, NodeId, Provider, Secret};
+use zeroize::Zeroize;
 
 use crate::credit::CreditRecord;
 use crate::error::Failure;
@@ -35,6 +36,18 @@ impl<P: Provider> Env<'_, P> {
         let mut out = [0u8; N];
         self.drbg.fill(&mut out).map_err(|_| Failure::Randomness)?;
         Ok(out)
+    }
+
+    /// `N` random bytes as a secret; the copy they were drawn into is zeroized.
+    ///
+    /// # Errors
+    /// [`Failure::Randomness`] if the generator refuses.
+    pub fn secret<const N: usize>(&mut self) -> Result<Secret<N>, Failure> {
+        let mut bytes = [0u8; N];
+        let filled = self.drbg.fill(&mut bytes);
+        let secret = Secret::new(bytes);
+        bytes.zeroize();
+        filled.map(|()| secret).map_err(|_| Failure::Randomness)
     }
 }
 
@@ -127,6 +140,10 @@ pub struct Established {
     /// On a resumption: the issuer's credit record that the ticket remembered (what 0-RTT data may rely on);
     /// [`CreditRecord::NONE`] otherwise.
     pub remembered_credit: CreditRecord,
+    /// Until when this side lets the session be resumed, by its own clock: no ticket of the session, issued or
+    /// received, outlives it. One ticket lifetime after a full handshake; a resumed session inherits the expiry of the
+    /// ticket that opened it, so a chain of resumptions ends one lifetime after the full handshake it began with.
+    pub resume_until: u64,
     /// The secret both sides derive their connection ids from; the same on both sides and fresh for every session.
     pub cid_secret: Secret<32>,
 }

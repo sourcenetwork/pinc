@@ -43,7 +43,7 @@ Ev(ev) ==
        /\ CASE ev.op = "export" ->
                  ev.ok = (ev.cap >= Len(ev.pre))
             [] ev.op = "restore" ->
-                 LET r == O!Restore(p.v, ev.in, ev.now)
+                 LET r == O!Restore(p.v, ev.in, IF ev.clock THEN ev.now ELSE O!NoClock)
                      q == O!Parse(ev.in)
                  IN /\ r.ok = ev.ok /\ q.ok = ev.ok
                     /\ (q.ok => O!Enc(q.v) = ev.in)

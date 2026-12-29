@@ -9,7 +9,7 @@ use pinc_core::{
 };
 use pinc_crypto::identity::MAX_SIGNATURE_LEN;
 use pinc_crypto::{Drbg, IdentityAlg, Keypair, Software};
-use pinc_security::message::{FULL_INITIAL_MIN, RESUME_HELLO_MIN, SHORT_INITIAL_MIN};
+use pinc_security::message::{FULL_INITIAL_MIN, SHORT_INITIAL_MIN};
 use pinc_security::{Env, KeyHandle, KeyResponse, SoftKeys, SoftPrekeys};
 use pinc_tests::*;
 use pinc_transport::stream::NoSource;
@@ -112,7 +112,7 @@ impl<const K: usize, const D: usize> Rec<K, D> {
         for (unit, out) in [(MS_NS, &mut r.ms), (1, &mut r.ns)] {
             let _ = writeln!(
                 out,
-                r#"{{"t":"coho","run":{run},"op":"init","k":{K},"max":{MAX},"tmax":{MAX_TOKEN_HALF_OPEN},"life":{},"hold":{},"full":{FULL_INITIAL_MIN},"short":{SHORT_INITIAL_MIN},"hello":{RESUME_HELLO_MIN},"holders":{HOLDERS}}}"#,
+                r#"{{"t":"coho","run":{run},"op":"init","k":{K},"max":{MAX},"tmax":{MAX_TOKEN_HALF_OPEN},"life":{},"hold":{},"full":{FULL_INITIAL_MIN},"short":{SHORT_INITIAL_MIN},"hello":{FULL_INITIAL_MIN},"holders":{HOLDERS}}}"#,
                 LIFE / unit,
                 HOLD / unit
             );

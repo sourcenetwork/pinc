@@ -8,7 +8,8 @@
 //! - [`HostInstant::add`] never panics; an instant that cannot be represented saturates to the latest one.
 //! - [`HostInstant::since`] is zero when `earlier` is later.
 //! - [`Platform::wall_ns`] is zero when the wall clock is not known; a relay role needs it and refuses to build
-//!   without it.
+//!   without it, and an endpoint restored without it, or in the first 10 s of its epoch, takes no resumption
+//!   ticket back.
 //!
 //! Invariants: nothing here allocates; `now`, `add`, `since` and `is_transient` are arithmetic on the host's own types.
 

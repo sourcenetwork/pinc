@@ -102,9 +102,10 @@ conn_impl! {
     }
 
     /// Issue `count` (at most 4) tickets for this session from `store` and send them to the peer, which keeps them
-    /// to resume towards this side. A responder does this by itself after a full handshake; a dialing side calls it
-    /// once the session is open to give the responder its one ticket. The peer receives them as
-    /// [`TicketsReceived`](super::Event::TicketsReceived).
+    /// to resume towards this side until the session may no longer be resumed
+    /// ([`Established::resume_until`](pinc_security::Established)). A responder does this by itself after a full
+    /// handshake; a dialing side calls it once the session is open to give the responder its one ticket. The peer
+    /// receives them as [`TicketsReceived`](super::Event::TicketsReceived).
     ///
     /// # Errors
     /// [`Failure::UnexpectedMessage`] before the session is established; otherwise as
@@ -114,10 +115,9 @@ conn_impl! {
         env: &mut Env<'_, P>,
         store: &mut ServerTickets<T>,
         count: usize,
-        lifetime_s: u32,
     ) -> Result<(), Failure> {
         let est = self.est.as_ref().ok_or(Failure::UnexpectedMessage)?;
-        let batch = store.issue_batch(env, est, count, lifetime_s)?;
+        let batch = store.issue_batch(env, est, count)?;
         if !batch.entries().is_empty() {
             self.ctl.hold_tickets(batch);
         }

@@ -126,8 +126,8 @@ ClockIsWall == st = "built" => RelayNow(org, el) = SatAdd(wall, el)
 \* the relay clock at the endpoint deadline: never past the relay's deadline (when it is at or after the origin), equal
 \* to it when the endpoint clock reaches that far, and the first instant for a deadline before the origin
 DeadlineExact == ed.on => /\ ed.d >= org => RoleClock(org, ed.e) <= ed.d
-                          /\ ed.d >= org /\ T0 + (ed.d - org) <= MAX => RoleClock(org, ed.e) = ed.d
-                          /\ ed.d < org => ed.e = T0
+                          /\ ed.d >= org /\ First(org) + (ed.d - org) <= MAX => RoleClock(org, ed.e) = ed.d
+                          /\ ed.d < org => ed.e = First(org)
 
 NothingBeforeReady == ~early
 

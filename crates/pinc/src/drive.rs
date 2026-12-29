@@ -49,16 +49,28 @@ use crate::platform::{HostError, HostInstant, Platform};
 use crate::role::Role;
 use crate::standby::Ticket;
 
-/// The first time the endpoint sees, so no time is zero.
+/// The first time an endpoint sees when its host knows no later wall clock, so no time is zero.
 pub(crate) const T0: u64 = 10_000_000_000;
+
+/// The first time the endpoint sees: the wall clock when it was built, but at least [`T0`]. A time kept across a restart
+/// (the expiry of a ticket) so means the same to the next endpoint.
+pub(crate) const fn first_instant(wall: u64) -> u64 {
+    if wall > T0 { wall } else { T0 }
+}
+
+/// Whether an endpoint built at the wall clock `wall` counts from it, so times kept by an earlier one can be read.
+pub(crate) const fn counts_from_wall(wall: u64) -> bool {
+    wall > T0
+}
+
 /// The relay role's clock at endpoint time `now`: the wall clock at the first instant plus the time elapsed since.
-pub(crate) const fn role_clock(origin: u64, now: u64) -> u64 {
-    origin.saturating_add(now.saturating_sub(T0))
+pub(crate) const fn role_clock(wall: u64, now: u64) -> u64 {
+    wall.saturating_add(now.saturating_sub(first_instant(wall)))
 }
 
 /// The endpoint time at which the role's clock reads `at`.
-pub(crate) const fn endpoint_clock(origin: u64, at: u64) -> u64 {
-    T0.saturating_add(at.saturating_sub(origin))
+pub(crate) const fn endpoint_clock(wall: u64, at: u64) -> u64 {
+    first_instant(wall).saturating_add(at.saturating_sub(wall))
 }
 
 /// The largest UDP payload: the most a coalesced receive or a batched transmit holds.
@@ -123,8 +135,9 @@ pub(crate) struct Shared<H: Hosted> {
     tx_bufs: Pool,
     /// The size of a transmit buffer: the endpoint's batch of datagrams of the largest size.
     tx_len: usize,
-    /// The wall clock at the endpoint's first instant, which the relay role's clock counts from; see [`role_io`].
-    role_wall0: u64,
+    /// The wall clock at the endpoint's first instant, which its clock and the relay role's ([`role_io`]) count from; 0
+    /// when the host does not know it.
+    pub(crate) wall0: u64,
     /// Whether the endpoint was built with a relay role; read through [`Shared::role_active`].
     role_active: bool,
     /// The role's records are restored: its datagrams are read and its work done only from then on.
@@ -256,7 +269,7 @@ impl<H: Hosted> Shared<H> {
         local: SocketAddr,
         gso: usize,
         relays: Vec<Relay>,
-        role_wall0: u64,
+        wall0: u64,
     ) -> Self {
         let port_mapping = core.node.has_port_mapping();
         let role_active = H::Role::ON && host.role().borrow().is_active();
@@ -278,7 +291,7 @@ impl<H: Hosted> Shared<H> {
             rx_bufs,
             tx_bufs,
             tx_len,
-            role_wall0,
+            wall0,
             role_active,
             role_ready: Cell::new(false),
             rdirty: Cell::new(false),
@@ -306,14 +319,15 @@ impl<H: Hosted> Shared<H> {
         core.service(now, &mut |out| self.host.platform().random(out).is_ok())
     }
 
-    /// The endpoint's clock: nanoseconds since the endpoint was made, after a fixed offset.
+    /// The endpoint's clock: [`first_instant`] plus the time since the endpoint was made.
     pub(crate) fn now(&self) -> u64 {
         let since = self.host.platform().now().since(self.start);
-        T0.saturating_add(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+        first_instant(self.wall0).saturating_add(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
     }
 
     pub(crate) fn instant(&self, at: u64) -> <H::Platform as Platform>::Instant {
-        self.start.add(Duration::from_nanos(at.saturating_sub(T0)))
+        self.start
+            .add(Duration::from_nanos(at.saturating_sub(first_instant(self.wall0))))
     }
 
     fn rx_buf(&self) -> Buf<'_> {

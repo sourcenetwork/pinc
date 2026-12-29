@@ -174,6 +174,7 @@ fn pair(a: &str, b: &str) -> Vec<u8> {
 /// A resumed dialing side and a resumed responder on a link, handed to `f`.
 fn with_resumed<R>(seed: u64, f: impl FnOnce(&mut Net<'_, '_>) -> R) -> R {
     let mut world = World::early(IdentityAlg::Ed25519);
+    world.cfg.flight_split = true;
     let mut tickets = first_session(&mut world);
     let ticket = tickets.take(&world.rp.id.node_id(), ALPN, T0).unwrap();
     let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -234,24 +235,23 @@ fn early_event(out: &mut String, run: u32, raw: &[u8]) {
         net.a.conn.write(id, b"early bytes").unwrap();
         net.a.conn.finish(id).unwrap();
         let now = net.now;
-        let mut buf = vec![0u8; 65_536];
-        let len = net
-            .a
-            .with_lent(now, |conn, env, l| conn.poll_transmit(env, l, &mut buf))
-            .unwrap()
-            .len;
-        let dgram = &buf[..len];
-        let (hs, hs_len) = LongHeader::parse(dgram).unwrap();
-        assert_eq!(hs.ty, LongType::Handshake, "{raw_names:?}");
-        let cut = hs_len + hs.body_len;
-        let (zh, zh_len) = LongHeader::parse(&dgram[cut..]).unwrap();
-        assert_eq!(zh.ty, LongType::ZeroRtt, "{raw_names:?}");
-        assert_eq!(
-            cut + zh_len + zh.body_len,
-            len,
-            "{raw_names:?}: the datagram is the Hello and one 0-RTT packet"
-        );
-        let (hello, zero) = (dgram[..cut].to_vec(), dgram[cut..].to_vec());
+        // The whole Hello, then one 0-RTT packet in a datagram of its own.
+        let [hello, zero] = [LongType::Handshake, LongType::ZeroRtt].map(|ty| {
+            let mut buf = vec![0u8; 65_536];
+            let len = net
+                .a
+                .with_lent(now, |conn, env, l| conn.poll_transmit(env, l, &mut buf))
+                .unwrap()
+                .len;
+            buf.truncate(len);
+            let (h, h_len) = LongHeader::parse(&buf).unwrap();
+            assert_eq!(
+                (h.ty, h_len + h.body_len),
+                (ty, len),
+                "{raw_names:?}: not one packet to a datagram"
+            );
+            buf
+        });
         let records = net.a.conn.trace_pack_take();
         let rec = records.iter().find(|r| r.kind == PackKind::ZeroRtt).unwrap();
         let frames = kinds(&rec.frames);

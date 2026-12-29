@@ -29,11 +29,12 @@ use std::time::{Duration, Instant};
 use pinc::{Endpoint, HostInstant, Hosted, Limits, Pinc, Platform, trace_ns_to_ms};
 use pinc_tests::SplitMix64;
 
-/// The first time the endpoint sees (`drive.rs` `T0`).
+/// The first time an endpoint sees that knows no later wall clock (`drive.rs` `T0`).
 const T0: u64 = 10_000_000_000;
 
+/// A platform's clock, which the test sets, and its wall clock.
 #[derive(Clone)]
-struct Clock(Rc<Cell<u64>>);
+struct Clock(Rc<Cell<u64>>, u64);
 
 impl Platform for Clock {
     type Instant = u64;
@@ -44,7 +45,7 @@ impl Platform for Clock {
     }
 
     fn wall_ns(&self) -> u64 {
-        1_700_000_000_000_000_000
+        self.1
     }
 
     fn random(&self, out: &mut [u8]) -> Result<(), Infallible> {
@@ -223,8 +224,10 @@ fn the_platform_time_matches_the_model() {
         u64::MAX,
     ];
     starts.extend((0..4).map(|_| rbits(&mut rng)));
-    for start in starts {
-        let clock = Clock(Rc::new(Cell::new(start)));
+    let walls = [0, T0 - 1, T0, T0 + 1, 1_700_000_000_000_000_000, 1 << 63];
+    for (start, wall) in starts.iter().flat_map(|s| walls.map(|w| (*s, w))) {
+        let first = wall.max(T0);
+        let clock = Clock(Rc::new(Cell::new(start)), wall);
         let ep = started(&clock);
         let mut last = start;
         for i in 1..=40 {
@@ -247,35 +250,41 @@ fn the_platform_time_matches_the_model() {
             };
             clock.0.set(p);
             let r = ep.trace_now();
-            let want = (u128::from(T0) + u128::from(p.saturating_sub(start))).min(u128::from(u64::MAX));
-            assert_eq!(u128::from(r), want, "now at {p} from {start}");
-            assert!(r >= T0, "the clock is below its first time");
+            let want = (u128::from(first) + u128::from(p.saturating_sub(start))).min(u128::from(u64::MAX));
+            assert_eq!(u128::from(r), want, "now at {p} from {start} at the wall clock {wall}");
+            assert!(r >= first, "the clock is below its first time");
             saturated_now += i32::from(r == u64::MAX);
-            back_below += i32::from(p < start && r == T0 && p < last);
+            back_below += i32::from(p < start && r == first && p < last);
             back_between += i32::from(p >= start && p < last);
             last = p;
             let _ = writeln!(
                 out,
-                "{{\"t\":\"time\",\"op\":\"now\",\"st\":{},\"a\":{},\"r\":{}}}",
+                "{{\"t\":\"time\",\"op\":\"now\",\"st\":{},\"w\":{},\"a\":{},\"r\":{}}}",
                 l4(start),
+                l4(wall),
                 l4(p),
                 l4(r)
             );
         }
-        let top = T0.saturating_add(u64::MAX - start);
-        let mut ats = vec![0, T0 - 1, T0, T0 + 1, top, top.saturating_add(1), u64::MAX];
+        let top = first.saturating_add(u64::MAX - start);
+        let mut ats = vec![0, first - 1, first, first + 1, top, top.saturating_add(1), u64::MAX];
         ats.extend((0..20).map(|_| rbits(&mut rng)));
         for at in ats {
             let r = ep.trace_instant(at);
-            let want = (u128::from(start) + u128::from(at.saturating_sub(T0))).min(u128::from(u64::MAX));
-            assert_eq!(u128::from(r), want, "instant of {at} from {start}");
+            let want = (u128::from(start) + u128::from(at.saturating_sub(first))).min(u128::from(u64::MAX));
+            assert_eq!(
+                u128::from(r),
+                want,
+                "instant of {at} from {start} at the wall clock {wall}"
+            );
             saturated_inst += i32::from(
-                r == u64::MAX && u128::from(start) + u128::from(at.saturating_sub(T0)) > u128::from(u64::MAX),
+                r == u64::MAX && u128::from(start) + u128::from(at.saturating_sub(first)) > u128::from(u64::MAX),
             );
             let _ = writeln!(
                 out,
-                "{{\"t\":\"time\",\"op\":\"inst\",\"st\":{},\"a\":{},\"r\":{}}}",
+                "{{\"t\":\"time\",\"op\":\"inst\",\"st\":{},\"w\":{},\"a\":{},\"r\":{}}}",
                 l4(start),
+                l4(wall),
                 l4(at),
                 l4(r)
             );

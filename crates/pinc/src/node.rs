@@ -141,7 +141,7 @@ macro_rules! define {
             pub(crate) fn export_state(&self, now: u64, out: &mut [u8]) -> Result<usize, StateError> {
                 match self { $(Self::$v(e) => e.export_state(now, out),)+ }
             }
-            pub(crate) fn restore_state(&mut self, now: u64, bytes: &[u8]) -> Result<Restored, StateError> {
+            pub(crate) fn restore_state(&mut self, now: Option<u64>, bytes: &[u8]) -> Result<Restored, StateError> {
                 match self { $(Self::$v(e) => e.restore_state(now, bytes),)+ }
             }
             pub(crate) fn iface_event(&mut self, now: u64, id: IfaceId, ev: IfaceEvent) {

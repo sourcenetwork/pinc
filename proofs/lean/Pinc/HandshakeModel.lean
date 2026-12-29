@@ -12,8 +12,8 @@ Perfect cryptography is the stated hypothesis of this model, and it is built int
 inductive type, so a hash, a key derivation or a MAC is a constructor tagged with its purpose, and two terms are equal
 iff their constructors and arguments are (collision resistance and separation of the derivations). `Known` is the
 Dolev-Yao deduction of the attacker from its own secrets: a Diffie-Hellman secret needs one of the two secrets, a KEM
-secret needs the coin or the key owner, the hybrid chain keys need both inputs, every other derived key needs its key
-argument. Nothing else about the primitives is assumed, and nothing is declared beyond definitions and theorems.
+secret needs the coin or the key owner, the hybrid chain key of a full handshake needs both inputs, the one of a
+resumption these two and the ticket's key, every other derived key needs its key argument. Nothing else about the primitives is assumed, and nothing is declared beyond definitions and theorems.
 
 Naming follows HsOps.tla (`Th0`, `IHandle`, `RHello`, ...). Nodes are naturals and node `att = 0` is the attacker's;
 secret atoms are naturals `atom tag node k`, so the owner of an atom is its node and the Diffie-Hellman secret of two
@@ -61,13 +61,15 @@ inductive Term where
   | tnil | tcons (t rest : Term)
   | pub (a : Atom)
   | ek (n : Nat)
+  /-- The ML-KEM encapsulation key an initiator makes for one Hello, named by the X25519 secret made with it. -/
+  | eke (a : Atom)
   | hash (t : Term)
   | ct (coin : Atom) (ek : Term)
   | dh (a b : Atom)
   | kem (coin : Atom) (ek : Term)
   | junk (n : Nat) (c : Term)
   | ck1 (a b : Term)
-  | ck1r (a b : Term)
+  | ck1r (a k b : Term)
   | hs (k : Term) (dir : Bool) (th : Term)
   | ck2 (k th : Term)
   | app (k : Term) (dir : Bool) (th : Term)
@@ -86,16 +88,17 @@ inductive Term where
   | th3 (t sg : Term)
   | th4 (t : Term) (id : Nat)
   | th5 (t sg : Term)
-  | thH (v al dc sc ad tid e cr : Term)
-  | thR (h b rsc e rcr : Term)
+  | thH (v al dc sc ad tid e ek cr : Term)
+  | thR (h b rsc e ct rcr : Term)
   | thT (t tids : Term)
   deriving DecidableEq, Repr
 
 open Term
 
-/-- The node behind a prekey term (an unknown shape is the attacker's). -/
+/-- The node behind a KEM key, a prekey or one made for a Hello (an unknown shape is the attacker's). -/
 def ekNode : Term → Nat
   | ek o => o
+  | eke a => owner a
   | _ => 0
 
 /-- The attacker can compute `t` from its own secrets. -/
@@ -104,7 +107,7 @@ def Known : Term → Prop
   | kem c e => owner c = att ∨ ekNode e = att
   | junk _ _ => False
   | ck1 a b => Known a ∧ Known b
-  | ck1r a b => Known a ∧ Known b
+  | ck1r a k b => Known a ∧ Known k ∧ Known b
   | hs k _ _ => Known k
   | ck2 k _ => Known k
   | app k _ _ => Known k
@@ -127,7 +130,7 @@ def KnownB (bx bk : Bool) : Term → Prop
   | kem c e => bk = true ∨ owner c = att ∨ ekNode e = att
   | junk _ _ => bk = true
   | ck1 a b => KnownB bx bk a ∧ KnownB bx bk b
-  | ck1r a b => KnownB bx bk a ∧ KnownB bx bk b
+  | ck1r a k b => KnownB bx bk a ∧ KnownB bx bk k ∧ KnownB bx bk b
   | hs k _ _ => KnownB bx bk k
   | ck2 k _ => KnownB bx bk k
   | app k _ _ => KnownB bx bk k
@@ -203,10 +206,10 @@ instance (of ad : Term) : Decidable (InOffer of ad) := by unfold InOffer; infer_
 measure them (`TraceHandshake.cfg`); no theorem depends on the values. -/
 def LF : Nat := 1258
 def LS : Nat := 106
-def LH : Nat := 122
-def LR : Nat := 101
+def LH : Nat := 1306
+def LR : Nat := 1189
 /-- `RESEND_BUDGET` and `LATE_INITIAL_BUDGET` of responder.rs. -/
-def RB : Nat := 4096
+def RB : Nat := 8192
 def LB : Nat := 16384
 
 /-! ## Messages -/
@@ -512,18 +515,18 @@ def IBeginFull (n : Nat) (st0 : IState) (x : Atom) (dcid : Term) (short : Bool) 
 /-- The Hello of a resuming initiator. -/
 def IHello (st : IState) : Msg :=
   { ty := .hello, ver := ok, al := st.al, dc := st.dc, sc := st.sc, ad := st.ad, tid := st.tid, e := pub st.x,
-    binder := st.binder, cr := st.cr, len := LH }
+    pk := eke st.x, binder := st.binder, cr := st.cr, len := LH }
 
 /-- Initiator::begin_resume with a ticket. -/
 def IBeginResume (_n : Nat) (st0 : IState) (x : Atom) (dcid : Term) (tk : Tk) : IRes :=
   let e := pub x
-  let thh := thH ok st0.al dcid st0.sc tk.ad tk.tid e st0.cr
+  let thh := thH ok st0.al dcid st0.sc tk.ad tk.tid e (eke x) st0.cr
   let b := binder tk.psk thh
   let ckp := ckpsk tk.psk
   Ok { st0 with ph := .resume, x := x, dc := dcid, mode := .resume, ckpsk := ckp, thh := thh, binder := b,
                 early := early ckp thh, tid := tk.tid, ad := tk.ad, rcr := tk.cr, sends := 1 }
-    [{ ty := .hello, ver := ok, al := st0.al, dc := dcid, sc := st0.sc, ad := tk.ad, tid := tk.tid, e := e, binder := b,
-       cr := st0.cr, len := LH }] [.early]
+    [{ ty := .hello, ver := ok, al := st0.al, dc := dcid, sc := st0.sc, ad := tk.ad, tid := tk.tid, e := e, pk := eke x,
+       binder := b, cr := st0.cr, len := LH }] [.early]
 
 /-- Initiator::new: the dial parameters (`short`: the responder is known to cache the prekey and the host allows short
 Initials, fixed for the handshake), and a ticket (none for no ticket). -/
@@ -535,15 +538,23 @@ def INew (n k : Nat) (peer : Nat) (al : Term) (short : Bool) (tk : Option Tk) : 
   | some t => IBeginResume n st0 x dcid t
   | none => IBeginFull n st0 x dcid short nil
 
+/-- The KEM secret the key pair of the Hello of `x` opens from the ciphertext `c`: the real one if the ciphertext is to
+that key, else an unrelated value only the initiator knows (implicit rejection). -/
+def DecapE (x : Atom) (c : Term) : Term :=
+  match c with
+  | ct coin e => if e = eke x then kem coin e else junk (owner x) c
+  | _ => junk (owner x) c
+
 /-- The resumption reply as the initiator computes it, from the secrets of a Hello (x, thh, binder, ckpsk). -/
-def RrThr (thh binder : Term) (m : Msg) : Term := thR thh binder m.sc m.e m.cr
-def RrCk2 (x : Atom) (ckp : Term) (thr : Term) (m : Msg) : Term := ck2 (ck1r ckp (Dh x (atomOf m.e))) thr
+def RrThr (thh binder : Term) (m : Msg) : Term := thR thh binder m.sc m.e m.ct m.cr
+def RrCk2 (x : Atom) (ckp : Term) (thr : Term) (m : Msg) : Term :=
+  ck2 (ck1r ckp (DecapE x m.ct) (Dh x (atomOf m.e))) thr
 def RrConfOK (x : Atom) (ckp thh binder : Term) (m : Msg) : Prop :=
   m.conf = conf (cfk (RrCk2 x ckp (RrThr thh binder m) m) (RrThr thh binder m)) (thT (RrThr thh binder m) (tlist m.tids))
 instance (x : Atom) (ckp thh binder : Term) (m : Msg) : Decidable (RrConfOK x ckp thh binder m) := by
   unfold RrConfOK; infer_instance
 
-/-- finish_resume: the established session of a resumption whose reply authenticated. -/
+/-- on_resume_reply: the established session of a resumption whose reply authenticated. -/
 def IResumed (st : IState) (x : Atom) (ckp thh binder rcr ad : Term) (m : Msg) : IState :=
   let thr := RrThr thh binder m
   let ck := RrCk2 x ckp thr m
@@ -582,16 +593,19 @@ def IHandle (st : IState) (n : Nat) (m : Msg) : IRes :=
         Ok { b.st with mode := .fallback, fell := true } b.out [.rejected]
     | _ => Drop st
 
-/-- Initiator::retransmit: the host's loss timer fired. -/
+/-- Initiator::retransmit: the host's loss timer fired. No short Initial goes while a late resume Reply may still come:
+it is too short to pay for that Reply. -/
 def IRetransmit (n : Nat) (st : IState) : IRes :=
-  if st.ph = .reply ∧ st.short = true then
+  if st.ph = .reply ∧ st.short = true ∧ st.late.on = false then
     Ok { st with sends := st.sends + 1 } [IInitMsg n st (decide ((st.sends + 1) % 3 ≠ 0))] []
   else if st.ph = .resume then
     if st.sends + 1 ≥ 3 then
       let late : Late := { on := true, x := st.x, thh := st.thh, binder := st.binder, ckpsk := st.ckpsk, rcr := st.rcr,
                            ad := st.ad }
-      let b := IBeginFull n { st with late := late } (atom 1 st.x.n st.x.k) st.dc st.short st.thh
-      Ok { b.st with mode := .fallback, fell := true } b.out [.rejected]
+      -- the full Initial, whose bytes pay for a responder that took the Hello to send its Reply again; its resends are
+      -- full as well
+      let b := IBeginFull n { st with late := late } (atom 1 st.x.n st.x.k) st.dc false st.thh
+      Ok { b.st with short := st.short, mode := .fallback, fell := true } b.out [.rejected]
     else Ok { st with sends := st.sends + 1 } [IHello st] []
   else if st.ph = .reply then Ok st [IInitMsg n st false] []
   else if st.ph = .done ∧ st.fin ≠ {} then Ok st [st.fin] []
@@ -634,7 +648,7 @@ def ikFin (st : IState) (n : Nat) : Msg := { ty := .fin, sealed := ⟨st.hsi, st
 def ikDoneSt (st : IState) (n : Nat) : IState :=
   { st with ph := .done, send := app (ikCk2 st n) true (ikT5 st n), recv := app (ikCk2 st n) false (ikT5 st n),
             res := res (ikCk2 st n) (ikT5 st n), cid := cids (ikCk2 st n) (ikT5 st n), thf := ikT5 st n,
-            fin := ikFin st n, rcr := nil, est := true }
+            fin := ikFin st n, rcr := nil, late := NoLate, est := true }
 
 /-- Initiator::on_key_response. -/
 def IKey (st : IState) (n : Nat) (kind : KRes) : IRes :=
@@ -793,14 +807,14 @@ def RFinish (st : RState) (n : Nat) (sto : Store) (m : Msg) (cs : List (List Nat
 /-- Responder::on_repeated_hello: a repeat of the Hello answered; the Reply goes out again within the byte budget.
 The bytes count whether or not the Reply goes out. -/
 def RRepeat (st : RState) (sto : Store) (m : Msg) : RRes :=
-  let thh := thH m.ver m.al m.dc m.sc m.ad m.tid m.e m.cr
+  let thh := thH m.ver m.al m.dc m.sc m.ad m.tid m.e m.pk m.cr
   let sp := st.spent + m.len
   let st1 : RState := { st with spent := sp }
   if st.thh ≠ thh ∨ sp > RB then { st := st1, err := .drop, sto := sto }
   else { st := { st1 with nre := st1.nre + 1 }, out := [st.reply], sto := sto }
 
 /-- The pieces of Responder::on_hello for the session `(n, k)`. -/
-def rhThh (m : Msg) : Term := thH m.ver m.al m.dc m.sc m.ad m.tid m.e m.cr
+def rhThh (m : Msg) : Term := thH m.ver m.al m.dc m.sc m.ad m.tid m.e m.pk m.cr
 def rhI0 (sto : Store) (m : Msg) : Option Nat := sto.tks.findIdx? (fun s => s.occ && s.tid == m.tid)
 def rhSlot (sto : Store) (m : Msg) : Slot :=
   match rhI0 sto m with
@@ -810,9 +824,10 @@ def rhUsable (sto : Store) (m : Msg) : Prop :=
   (rhI0 sto m).isSome = true ∧ (rhSlot sto m).exp = false ∧ (rhSlot sto m).al = m.al ∧ (rhSlot sto m).ad = m.ad ∧
     binder (rhSlot sto m).psk (rhThh m) = m.binder
 instance (sto : Store) (m : Msg) : Decidable (rhUsable sto m) := by unfold rhUsable; infer_instance
-def rhThr (n k : Nat) (m : Msg) : Term := thR (rhThh m) m.binder (RCid n k) (pub (ry n k)) (RCr n)
+def rhCt (n k : Nat) (m : Msg) : Term := ct (rcoin n k) m.pk
+def rhThr (n k : Nat) (m : Msg) : Term := thR (rhThh m) m.binder (RCid n k) (pub (ry n k)) (rhCt n k m) (RCr n)
 def rhCk2 (n k : Nat) (sto : Store) (m : Msg) : Term :=
-  ck2 (ck1r (ckpsk (rhSlot sto m).psk) (Dh (ry n k) (atomOf m.e))) (rhThr n k m)
+  ck2 (ck1r (ckpsk (rhSlot sto m).psk) (kem (rcoin n k) m.pk) (Dh (ry n k) (atomOf m.e))) (rhThr n k m)
 def rhStoR (sto : Store) (m : Msg) : Store := RemoveSlot sto (rhI0 sto m)
 def rhIs (n k : Nat) (sto : Store) (m : Msg) (cs : List (List Nat)) : Iss :=
   Issue (rhStoR sto m).tks cs (res (rhCk2 n k sto m) (rhThr n k m)) (RCr n) (rhSlot sto m).peer m.al (rhSlot sto m).ad
@@ -821,7 +836,7 @@ def rhSto1 (n k : Nat) (sto : Store) (m : Msg) (cs : List (List Nat)) : Store :=
 def rhStoRej (sto : Store) (m : Msg) : Store :=
   if (rhI0 sto m).isSome = true ∧ (rhSlot sto m).exp = true then rhStoR sto m else sto
 def rhReply (n k : Nat) (sto : Store) (m : Msg) (cs : List (List Nat)) : Msg :=
-  { ty := .rreply, sc := RCid n k, e := pub (ry n k), tids := (rhIs n k sto m cs).tids, cr := RCr n, len := LR,
+  { ty := .rreply, sc := RCid n k, e := pub (ry n k), ct := rhCt n k m, tids := (rhIs n k sto m cs).tids, cr := RCr n, len := LR,
     conf := conf (cfk (rhCk2 n k sto m) (rhThr n k m)) (thT (rhThr n k m) (tlist (rhIs n k sto m cs).tids)) }
 def rhIss (n k : Nat) (sto : Store) (m : Msg) (cs : List (List Nat)) : List Tk :=
   IssuedOf (rhIs n k sto m cs).tids (res (rhCk2 n k sto m) (rhThr n k m)) (RCr n) (rhSlot sto m).peer m.al

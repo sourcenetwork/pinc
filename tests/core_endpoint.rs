@@ -253,15 +253,15 @@ fn a_restart_keeps_tickets_and_round_trips_and_the_first_dial_resumes_with_early
         assert!(net.nodes[a].ep.tickets().is_empty());
         let bad = [&state[..state.len() - 1], &[9u8][..]];
         assert_eq!(
-            net.nodes[a].ep.restore_state(net.now, bad[0]),
+            net.nodes[a].ep.restore_state(Some(net.now), bad[0]),
             Err(StateError::Malformed)
         );
         assert_eq!(
-            net.nodes[a].ep.restore_state(net.now, bad[1]),
+            net.nodes[a].ep.restore_state(Some(net.now), bad[1]),
             Err(StateError::Malformed)
         );
         assert!(net.nodes[a].ep.tickets().is_empty() && net.nodes[a].ep.rtt().peers().count() == 0);
-        let r = net.nodes[a].ep.restore_state(net.now, &state).unwrap();
+        let r = net.nodes[a].ep.restore_state(Some(net.now), &state).unwrap();
         assert!(r.tickets >= 1 && r.peers == 1 && r.prekeys == 1, "{r:?}");
         let peer = net.nodes[b].node;
         assert!(net.nodes[a].ep.rtt().krtt(&peer).is_some_and(|r| r >= 20 * MS_NS));
