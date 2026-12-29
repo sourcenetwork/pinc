@@ -287,6 +287,7 @@ pub(crate) struct Meta<const NP: usize> {
     pub(crate) last_tx: u64,
     pub(crate) last_rx: u64,
     pub(crate) last_app: u64,
+    pub(crate) last_write: u64,
     pub(crate) paths: [Option<PathStamp>; NP],
     pub(crate) cids: [Option<ConnId>; MAX_CIDS],
     pub(crate) cid_epoch: u64,
@@ -395,6 +396,7 @@ impl<const NP: usize> Meta<NP> {
         last_tx: 0,
         last_rx: 0,
         last_app: 0,
+        last_write: 0,
         paths: [None; NP],
         cids: [None; MAX_CIDS],
         cid_epoch: u64::MAX,
@@ -456,6 +458,7 @@ impl<const NP: usize> Meta<NP> {
         self.last_tx = now;
         self.last_rx = now;
         self.last_app = now;
+        self.last_write = 0;
     }
 
     /// When the endpoint last sent on path `id`, 0 for never: a path added to the session has no stamp until something

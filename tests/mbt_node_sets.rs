@@ -212,6 +212,7 @@ impl Ep for SetsEp {
             heard_any: 0,
             pulse_due: false,
             last_app: 0,
+            last_write: 0,
             sub: false,
             answered: true,
             transport: Stats::default(),

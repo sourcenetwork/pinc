@@ -64,6 +64,159 @@ fn a_quiet_dialer_holds_a_direct_path_every_fourteen_seconds_and_only_the_dialer
     });
 }
 
+/// The packets a hub session's tunnel carries for other sessions count as the application's use of it (pinc#803): the
+/// dialer keeps pinging the direct path every 14 s while they leave, for 120 s after the last, and then goes back to
+/// the 60 s interval.
+#[test]
+fn a_quiet_dialer_keeps_a_direct_path_while_its_tunnel_carries_packets_and_for_120_seconds_after() {
+    big_stack(|| {
+        let mut net = CoreNet::new(10 * MS_NS);
+        let (a, b) = (net.add(1), net.add(2));
+        let (sa, sb) = net.connect_pair(a, b, ALPN_A, Role::Hub);
+        net.nodes[b]
+            .cmd(
+                net.now,
+                Command::SetRole {
+                    session: sb,
+                    role: Role::Member,
+                },
+            )
+            .unwrap();
+        let est = net.now;
+        // A packet through the tunnel every 10 s, until 200 s.
+        for _ in 0..20 {
+            net.run_for(10 * S);
+            net.nodes[a]
+                .cmd(
+                    net.now,
+                    Command::Tunnelled {
+                        session: sa,
+                        at: net.now,
+                    },
+                )
+                .unwrap();
+        }
+        net.run_for(300 * S);
+        // The last packet went at 200 s. Data within 20 s keeps the path pinged every 5 s, then it is held every 14 s
+        // until 120 s after the last packet.
+        let busy = sends(&net, a, est, 20.0, 215.0);
+        let held = sends(&net, a, est, 225.0, 315.0);
+        let idle = sends(&net, a, est, 335.0, 500.0);
+        assert!(busy.windows(2).all(|g| (g[1] - g[0] - 5.0).abs() < 0.5), "{busy:?}");
+        assert!(held.len() >= 6, "{held:?}");
+        assert!(held.windows(2).all(|g| (g[1] - g[0] - 14.0).abs() < 0.5), "{held:?}");
+        assert!((2..=3).contains(&idle.len()), "{idle:?}");
+        assert!(idle.windows(2).all(|g| (g[1] - g[0] - 60.0).abs() < 1.0), "{idle:?}");
+    });
+}
+
+/// What a tunnelled-packet report does (pinc#803): it moves the last application data of a hub session this node
+/// dialed to the time of the packet, never later than now and never back, and every other session ignores it. A write
+/// of the local application is the only thing that moves `last_write`.
+#[test]
+fn a_tunnelled_report_counts_for_a_dialed_hub_session_from_the_time_of_its_packet() {
+    big_stack(|| {
+        let mut net = CoreNet::new(10 * MS_NS);
+        let (a, b, c, d) = (net.add(1), net.add(2), net.add(3), net.add(4));
+        let (hub_a, hub_b) = net.connect_pair(a, b, ALPN_A, Role::Hub);
+        net.nodes[b]
+            .cmd(
+                net.now,
+                Command::SetRole {
+                    session: hub_b,
+                    role: Role::Member,
+                },
+            )
+            .unwrap();
+        let (plain_c, _) = net.connect_pair(c, d, ALPN_A, Role::Other);
+        net.run_for(60 * S);
+        let now = net.now;
+        let last_app = |net: &CoreNet, n: usize, s: pinc_core::SessionId| match net.nodes[n].ep.query(Query::Stats(s)) {
+            Answer::Stats(st) => st.last_app,
+            _ => panic!("the session ended"),
+        };
+        let before = last_app(&net, a, hub_a);
+        assert!(before < now - 50 * S, "the hub session had data lately: {before}");
+        // The dialed hub session takes the time of the packet, never a time before the one it has, nor one ahead of now.
+        net.nodes[a]
+            .cmd(
+                now,
+                Command::Tunnelled {
+                    session: hub_a,
+                    at: now - 5 * S,
+                },
+            )
+            .unwrap();
+        assert_eq!(last_app(&net, a, hub_a), now - 5 * S);
+        net.nodes[a]
+            .cmd(
+                now,
+                Command::Tunnelled {
+                    session: hub_a,
+                    at: now - 30 * S,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            last_app(&net, a, hub_a),
+            now - 5 * S,
+            "an older packet moved the time back"
+        );
+        net.nodes[a]
+            .cmd(
+                now,
+                Command::Tunnelled {
+                    session: hub_a,
+                    at: now + 10 * S,
+                },
+            )
+            .unwrap();
+        assert_eq!(last_app(&net, a, hub_a), now, "a time ahead of now was taken");
+        // The accepting side of a hub session and a plain session ignore it.
+        let (b_before, c_before) = (last_app(&net, b, hub_b), last_app(&net, c, plain_c));
+        net.nodes[b]
+            .cmd(
+                now,
+                Command::Tunnelled {
+                    session: hub_b,
+                    at: now,
+                },
+            )
+            .unwrap();
+        net.nodes[c]
+            .cmd(
+                now,
+                Command::Tunnelled {
+                    session: plain_c,
+                    at: now,
+                },
+            )
+            .unwrap();
+        assert_eq!(last_app(&net, b, hub_b), b_before);
+        assert_eq!(last_app(&net, c, plain_c), c_before);
+        // `last_write` is the local application's own writes only: a datagram sent moves it on the sender, not on the
+        // receiver, whatever the size.
+        let write_of = |net: &CoreNet, n: usize, s: pinc_core::SessionId| match net.nodes[n].ep.query(Query::Stats(s)) {
+            Answer::Stats(st) => st.last_write,
+            _ => panic!("the session ended"),
+        };
+        assert_eq!(write_of(&net, a, hub_a), 0);
+        net.nodes[a]
+            .cmd(
+                now,
+                Command::SendDatagram {
+                    session: hub_a,
+                    data: &[1u8; 8],
+                },
+            )
+            .unwrap();
+        net.pump(a);
+        net.run_for(S);
+        assert_eq!(write_of(&net, a, hub_a), now);
+        assert_eq!(write_of(&net, b, hub_b), 0, "what the peer sent counted as a write");
+    });
+}
+
 /// A quiet hub session at 130 s idle: `writer` (0 the dialer, 1 the acceptor) sends one 1 KiB frame. Returns the sends
 /// of the dialer and of the acceptor after it, as seconds after the write.
 fn quiet_session_after_a_frame(writer: usize) -> (Vec<f64>, Vec<f64>) {

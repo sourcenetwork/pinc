@@ -255,6 +255,7 @@ impl<P: Provider, const R: usize, const PEERS: usize> Connectivity<P, R, PEERS> 
             held: false,
             fwd,
             withheld,
+            tunnel_told: 0,
         };
         if let Some(s) = self.sess.iter_mut().find(|s| s.is_none()) {
             *s = Some(entry);

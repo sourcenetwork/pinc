@@ -10,7 +10,9 @@
 //!   after the application's last data and is left to lapse at the idle timeout;
 //! - the dialing side of a quiet session pings an active direct path that itself neither sent nor heard for 14 s while
 //!   the application moved data in the last 120 s (a send on a standby path does not count: the transport gives the
-//!   direct path up after 15 s without a packet on it);
+//!   direct path up after 15 s without a packet on it). A dialed hub session moves data for the application when
+//!   a packet the local application wrote for another session leaves through its tunnel
+//!   ([`crate::Command::Tunnelled`]); what a peer sends does not;
 //! - after a resume, no ping at all is sent until 10 s have passed, unless something is in flight.
 //!
 //! A late-start rule defers the first path MTU probe of a quiet session by 3 s when the node's first dial came after

@@ -171,6 +171,7 @@ impl Port for Stub {
             heard_any: 0,
             pulse_due: false,
             last_app: s.last_app,
+            last_write: 0,
             sub: false,
             answered: true,
             transport,

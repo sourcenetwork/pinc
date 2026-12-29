@@ -68,6 +68,8 @@ pub(super) struct Sess {
     /// The dial started without a usable record and without a home relay: its first flight leaves when the answer to
     /// the lookup arrives.
     pub(super) withheld: bool,
+    /// When the endpoint was last told that this hub session's tunnel carried packets of other sessions.
+    pub(super) tunnel_told: u64,
 }
 
 /// A peer heard by local discovery.
@@ -242,6 +244,7 @@ drive_impl! {
                         held: false,
                         fwd: false,
                         withheld: false,
+                        tunnel_told: 0,
                     });
                 }
                 let st = ep.stats(session);
@@ -459,6 +462,7 @@ drive_impl! {
             }
             if let Some(h) = s.hub {
                 self.pulse_session(now, ep, &mut s, &st, h);
+                self.note_tunnel(ep, now, &mut s, &st, h);
             }
             if let Some(slot) = self.sess.get_mut(i) {
                 *slot = Some(s);
@@ -497,6 +501,25 @@ drive_impl! {
             if pulse.is_some_and(|p| p != super::link::Pulse::Closed) {
                 let _ = self.cmd(ep, now, Command::Pulse { session: s.id, sent: true });
             }
+        }
+    }
+
+    /// Packets of other sessions that left through a hub session's tunnel are that session's use (`note_tunnelled`):
+    /// the endpoint is told, with the time of the packet and at most once in `TUNNEL_NOTE` (5 s), so that it keeps the
+    /// session's direct path for as long as the hub tunnels for the member. Only a session this node dialed and holds
+    /// established counts, as for its carrier pulse. A tunnel nobody sends through is not told of, and the session goes
+    /// back to its idle interval.
+    fn note_tunnel<E: Port>(&mut self, ep: &mut E, now: u64, s: &mut Sess, st: &SessionStats, h: usize) {
+        let at = self.rly.get(h).map_or(0, |r| r.tunnel_at);
+        if st.established
+            && st.dialer
+            && st.role.quiet()
+            && !st.sub
+            && at > s.tunnel_told
+            && at.saturating_sub(s.tunnel_told) >= tunnel::TUNNEL_NOTE
+        {
+            s.tunnel_told = at;
+            let _ = self.cmd(ep, now, Command::Tunnelled { session: s.id, at });
         }
     }
 
@@ -566,7 +589,8 @@ drive_impl! {
     pub fn route<E: Port>(&mut self, now: u64, ep: &E, remote: SocketAddr, packet: &[u8]) -> bool {
         self.clock = self.clock.max(now);
         let Some((relay, peer)) = self.path_parts(&remote) else { return is_relay_addr(&remote) };
-        let session = self.sess.iter().flatten().find(|s| s.node == peer).map(|s| s.id);
+        let carried = self.sess.iter().flatten().find(|s| s.node == peer);
+        let session = carried.map(|s| s.id);
         let st = session.and_then(|id| ep.stats(id));
         let rides = st.map(|st| Rides {
             pto_count: st.pto_count,
@@ -577,6 +601,8 @@ drive_impl! {
         let open = self.carrier_state(relay) == super::link::State::Open;
         let silent = now.saturating_sub(self.last_heard(relay));
         let tunnel_to = self.tunnel_route(now, ep, relay);
+        let tunnel_hub = tunnel_to.map(|(hub, _)| hub);
+        let tunnel_to = tunnel_to.map(|(_, route)| route);
         let mut spliced = false;
         if let (Some(st), Some(_)) = (st, tunnel_to) {
             let thin = ThinSplice {
@@ -599,21 +625,39 @@ drive_impl! {
             && let Some((from, to)) = tunnel_to
         {
             let d = Datagram::Spu { dst: peer, flag: 0, packet };
-            if packet.len() <= crate::relay::datagram::MAX_TUNNEL_DATAGRAM - 35
-                && self.enqueue_udp_from(from, to, &d)
-                && via == Via::Tunnel
-            {
-                // Not queued for the carrier. THIN_SPLICE leaves the carrier as it is; a packet the tunnel took
-                // because the carrier is not open dials it.
-                if !spliced {
-                    self.dial_if_down(now, relay);
+            if packet.len() <= crate::relay::datagram::MAX_TUNNEL_DATAGRAM - 35 && self.enqueue_udp_from(from, to, &d) {
+                self.note_tunnelled(now, ep, peer, tunnel_hub);
+                if via == Via::Tunnel {
+                    // Not queued for the carrier. THIN_SPLICE leaves the carrier as it is; a packet the tunnel took
+                    // because the carrier is not open dials it.
+                    if !spliced {
+                        self.dial_if_down(now, relay);
+                    }
+                    return true;
                 }
-                return true;
             }
         }
         let _ = relay_id;
         self.send_packet(now, relay, &peer, packet);
         true
+    }
+
+    /// A packet for `peer` left through the tunnel of hub `hub`'s session. It is a use of that session when the local
+    /// application wrote lately on a session with `peer`: a keepalive or an acknowledgement is not, and nor is a
+    /// packet of the hub session itself or of what the peer sends alone, which would let the peer hold the hub
+    /// session. Stamped at most once a second: it only has to be right to `TUNNEL_NOTE`.
+    fn note_tunnelled<E: Port>(&mut self, now: u64, ep: &E, peer: NodeId, hub: Option<usize>) {
+        let Some(h) = hub else { return };
+        if self.rly.get(h).is_none_or(|r| now.saturating_sub(r.tunnel_at) < tunnel::TUNNEL_STAMP) {
+            return;
+        }
+        let used = self.sess.iter().flatten().filter(|s| s.node == peer && s.hub.is_none()).any(|s| {
+            ep.stats(s.id)
+                .is_some_and(|st| st.last_write > 0 && now.saturating_sub(st.last_write) < pinc_core::ACTIVE_KEEP)
+        });
+        if used && let Some(r) = self.rly.get_mut(h) {
+            r.tunnel_at = now;
+        }
     }
 
     /// Dial `relay`'s carrier if it is down and its retry time has come. The packet went by the tunnel and nothing
@@ -633,10 +677,10 @@ drive_impl! {
         self.rly.get(relay).map_or(0, |r| r.link.last_heard())
     }
 
-    /// The route `(local, remote)` of a validated hub session that can carry a tunnel packet for `relay`: the relay's
-    /// own hub session, else the home relay's (which forwards), else a hub session the relay spliced to us lately. The
-    /// hub knows the member by the address that session uses, so the packet leaves from its local half.
-    fn tunnel_route<E: Port>(&self, now: u64, ep: &E, relay: usize) -> Option<(SocketAddr, SocketAddr)> {
+    /// The relay whose hub session can carry a tunnel packet for `relay`, with that session's route `(local, remote)`:
+    /// the relay's own hub session, else the home relay's (which forwards), else a hub session the relay spliced to us
+    /// lately. The hub knows the member by the address that session uses, so the packet leaves from its local half.
+    fn tunnel_route<E: Port>(&self, now: u64, ep: &E, relay: usize) -> Option<(usize, (SocketAddr, SocketAddr))> {
         let home = self.home();
         let order = [Some(relay), home.filter(|h| *h != relay)];
         let hub_ok = |r: usize| -> Option<(HubSession, (SocketAddr, SocketAddr))> {
@@ -651,7 +695,7 @@ drive_impl! {
             if let Some((hs, route)) = hub_ok(r)
                 && tunnel::hub_ok(&hs, now)
             {
-                return Some(route);
+                return Some((r, route));
             }
         }
         // SPLICE_LIVE: a hub that spliced down to us lately has a working UDP session; the same validated path
@@ -661,7 +705,7 @@ drive_impl! {
                 && hs.validated_direct
                 && self.splices.live(now, u8::try_from(r).unwrap_or(0), self.node_rtt) == Some(route.1)
             {
-                return Some(route);
+                return Some((r, route));
             }
         }
         None

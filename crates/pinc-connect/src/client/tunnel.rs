@@ -16,6 +16,10 @@
 //! a peer that reaches us by splice over a hub is not loaded onto a carrier that is backlogged or dialing, when the
 //! tunnel took it and the session has fewer than 2 probe timeouts.
 //!
+//! A packet that leaves through a hub session's tunnel counts as the application's use of that session: the endpoint is
+//! told ([`pinc_core::Command::Tunnelled`], at most once in [`TUNNEL_NOTE`]), and the session keeps its direct path for
+//! as long as the hub tunnels for the member and for the keepalive's hold window after.
+//!
 //! General UDP splicing of every packet is not part of PINC.
 //!
 //! Invariants: every decision is a pure function of its arguments; the splice tables are bounded.
@@ -36,6 +40,10 @@ pub const THIN_SPLICE_FRESH: u64 = 2_000_000_000;
 pub const THIN_SPLICE_PTO: u32 = 2;
 /// How long a splice from a peer stays known for THIN_SPLICE.
 pub const SPLICE_SPAN: u64 = 4_000_000_000;
+/// A hub session is told at most this often that its tunnel carried packets of other sessions (5 s).
+pub const TUNNEL_NOTE: u64 = 5_000_000_000;
+/// A hub's tunnel is stamped as in use at most this often (1 s).
+pub const TUNNEL_STAMP: u64 = 1_000_000_000;
 
 /// The state of the session with a hub.
 #[derive(Debug, Clone, Copy)]
