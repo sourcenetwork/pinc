@@ -8,12 +8,14 @@
 (* TraceEarly.tla replays the recorded calls of real connections and of    *)
 (* the real buffer.                                                        *)
 (*                                                                         *)
-(* The state c of one connection: client (it dialed), ph (the phase:      *)
-(* "hs" handshaking, "up" connected, "closed" for both Closing and         *)
-(* Closed, which refuse alike), er (the 0-RTT receive keys exist), rv (the *)
-(* 1-RTT receive keys exist), q (the packets held, oldest first), and the  *)
-(* counters nb (early_buffered), nd (early_dropped), nu (undecryptable),   *)
-(* nr (early_refused) and rx (bytes_received). A packet p has an id (its   *)
+(* The state c of one connection: takes (it takes early data: it is a     *)
+(* server whose early_data is on; a client never does, nor does a server   *)
+(* that left it off), ph (the phase: "hs" handshaking, "up" connected,     *)
+(* "closed" for both Closing and Closed, which refuse alike), er (the      *)
+(* 0-RTT receive keys exist), rv (the 1-RTT receive keys exist), q (the    *)
+(* packets held, oldest first), and the counters nb (early_buffered), nd   *)
+(* (early_dropped), nu (undecryptable), nr (early_refused) and rx          *)
+(* (bytes_received). A packet p has an id (its                             *)
 (* place in the order of arrival), a kind ("z" a 0-RTT long packet, "s" a  *)
 (* 1-RTT short one) and a fate when it is opened: "open" (it               *)
 (* authenticates), "fail" (it does not), "close" (it authenticates and its *)
@@ -37,8 +39,8 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences
 
-Early0(client) == [client |-> client, ph |-> "hs", er |-> FALSE, rv |-> FALSE, q |-> <<>>,
-                   nb |-> 0, nd |-> 0, nu |-> 0, nr |-> 0, rx |-> 0]
+Early0(takes) == [takes |-> takes, ph |-> "hs", er |-> FALSE, rv |-> FALSE, q |-> <<>>,
+                  nb |-> 0, nd |-> 0, nu |-> 0, nr |-> 0, rx |-> 0]
 
 \* begin_close and silent_close: release_buffers lets go of every packet held
 Shut(c) == [c EXCEPT !.ph = "closed", !.q = <<>>]
@@ -62,11 +64,11 @@ Direct(c, p) ==
          ELSE LET c1 == [c EXCEPT !.er = FALSE]
               IN [out |-> "ok", c |-> IF p.fate = "close" THEN Shut(c1) ELSE c1]
 
-\* Whether on_packet keeps the packet for want of keys: a 0-RTT packet on a server in its handshake that has no
-\* early keys yet, a 1-RTT packet in a handshake before the 1-RTT keys exist.
+\* Whether on_packet keeps the packet for want of keys: a 0-RTT packet on a server in its handshake that takes early
+\* data and has no early keys yet, a 1-RTT packet in a handshake before the 1-RTT keys exist.
 Eligible(c, p) ==
     /\ c.ph = "hs"
-    /\ IF p.kind = "z" THEN ~c.er /\ ~c.client ELSE ~c.rv
+    /\ IF p.kind = "z" THEN ~c.er /\ c.takes ELSE ~c.rv
 
 \* handle_inner counts the datagram before any packet of it is looked at; a closed connection refuses it first
 Recv(c, cap, room, p, dlen) ==

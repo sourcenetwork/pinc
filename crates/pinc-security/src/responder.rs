@@ -74,10 +74,13 @@ pub struct ResponderConfig {
     pub ticket_lifetime_s: u32,
     /// This node's credit record, sent to every initiator authenticated and remembered by its tickets.
     pub credit: CreditRecord,
+    /// Whether a resumption hands out the keys that open the initiator's 0-RTT flight. Off, the machine never derives
+    /// them: the resumption itself goes on, and what the initiator sent early is dropped unread.
+    pub early_data: bool,
 }
 
 impl ResponderConfig {
-    /// A configuration issuing one ticket per session with the default lifetime.
+    /// A configuration issuing one ticket per session with the default lifetime and taking no early data.
     pub const fn new(identity: LocalIdentity, scid: ConnId, alpns: AlpnList) -> Self {
         Self {
             identity,
@@ -86,6 +89,7 @@ impl ResponderConfig {
             tickets_per_session: 1,
             ticket_lifetime_s: DEFAULT_TICKET_LIFETIME_S,
             credit: CreditRecord::NONE,
+            early_data: false,
         }
     }
 }
@@ -535,7 +539,6 @@ impl Responder {
         };
         let p = env.provider;
         let ck_psk = psk_chain(&slot.psk);
-        let early = early_secret(&ck_psk, &th_hello);
         let mut seed = env.random::<32>()?;
         let secret = p.x25519_secret(&seed);
         seed.zeroize();
@@ -577,9 +580,9 @@ impl Responder {
             confirm,
         };
         self.out.build(0, |w| reply.write(w))?;
-        self.out.early = Some(EarlyKeys {
+        self.out.early = self.cfg.early_data.then(|| EarlyKeys {
             aead: slot.aead,
-            secret: early,
+            secret: early_secret(&ck_psk, &th_hello),
         });
         self.out.established = Some(session);
         self.state = State::Resumed(Resent {

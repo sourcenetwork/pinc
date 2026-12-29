@@ -5,13 +5,14 @@
 //! Two kinds of event. `txea` is the buffer itself (`EarlyData`, through `EarlyProbe`): pushes of packets of many
 //! sizes into pools of one to eight chunks, pops and clears, against a naive list of what it should hold (at most 8,
 //! oldest first, a refused packet is the new one, none refused while a chunk is free). `txeb` is a real connection in
-//! its handshake: a client and a server are connected through a [`Net`], and before the session is established
-//! junk 0-RTT and 1-RTT packets are handed to one side (more than the buffer holds), the session is established, more
-//! junk arrives, and the connection is closed and gets some more; or a resumed server is handed the first datagram of
-//! a client with a ticket split in two, the Hello alone (`hello`: it raises the early keys and establishes the
-//! session) and then the client's first 0-RTT packet alone, carrying ACK, CLOSE, REKEY, `NEW_TICKETS` or
-//! `PATH_RESPONSE` (refused) or only the frames a client sends there (applied). The connection shows what it holds,
-//! its phase and its keys through the `trace` feature (`early_view`), and its counters through `stats()`.
+//! its handshake: a client and a server, which takes early data or not, are connected through a [`Net`], and before the
+//! session is established junk 0-RTT and 1-RTT packets are handed to one side (more than the buffer holds), the
+//! session is established, more junk arrives, and the connection is closed and gets some more; or a resumed server is
+//! handed the first datagram of a client with a ticket split in two, the Hello alone (`hello`: it raises the early
+//! keys and establishes the session) and then the client's first 0-RTT packet alone, carrying ACK, CLOSE, REKEY,
+//! `NEW_TICKETS` or `PATH_RESPONSE` (refused) or only the frames a client sends there (applied). The connection shows
+//! what it holds, its phase and its keys through the `trace` feature (`early_view`), and its counters through
+//! `stats()`.
 //!
 //! The test asserts the rules itself, against a naive rule for each packet (held, refused as full, refused for want
 //! of keys, refused for a frame only an established session sends, or refused because the connection is over; the
@@ -229,6 +230,8 @@ impl Snap {
 struct Side<'n, 'a, 'b> {
     net: &'n mut Net<'a, 'b>,
     client: bool,
+    /// Whether it is a server that takes early data.
+    takes: bool,
 }
 
 impl Side<'_, '_, '_> {
@@ -285,7 +288,7 @@ fn inject(
         Err(e) => panic!("unexpected {e:?}"),
     };
     // the naive rule
-    let hold = before.ph == 0 && if zero { !side.client && !before.er } else { !before.rv };
+    let hold = before.ph == 0 && if zero { side.takes && !before.er } else { !before.rv };
     let expect = if before.ph >= 2 {
         "closed"
     } else if hold {
@@ -293,7 +296,7 @@ fn inject(
     } else {
         "undec"
     };
-    assert_eq!(out, expect, "before {before:?}, zero {zero}, client {}", side.client);
+    assert_eq!(out, expect, "before {before:?}, zero {zero}, takes {}", side.takes);
     assert_eq!(
         after.rx,
         before.rx + if before.ph >= 2 { 0 } else { dlen },
@@ -322,8 +325,9 @@ fn inject(
     rec.last = after;
 }
 
-fn conn_run(rng: &mut SplitMix64, out: &mut String, run: u32, client: bool) {
+fn conn_run(rng: &mut SplitMix64, out: &mut String, run: u32, client: bool, takes: bool) {
     let mut w = World::new(IdentityAlg::Ed25519);
+    w.cfg.early_data = takes;
     let (mut sa, mut sb) = (Store::new(true), Store::new(false));
     let mut net = setup(
         &mut w,
@@ -347,7 +351,11 @@ fn conn_run(rng: &mut SplitMix64, out: &mut String, run: u32, client: bool) {
     } else {
         ids.borrow().b.unwrap()
     };
-    let mut side = Side { net: &mut net, client };
+    let mut side = Side {
+        net: &mut net,
+        client,
+        takes,
+    };
     let first = side.snap();
     assert_eq!(first.ph, 0, "the handshake is still going");
     let mut rec = Rec {
@@ -358,7 +366,7 @@ fn conn_run(rng: &mut SplitMix64, out: &mut String, run: u32, client: bool) {
     };
     let _ = writeln!(
         rec.out,
-        r#"{{"t":"txeb","run":{run},"op":"init","client":{client},"cap":8,"v":{}}}"#,
+        r#"{{"t":"txeb","run":{run},"op":"init","takes":{takes},"cap":8,"v":{}}}"#,
         first.json()
     );
     let before_est = [0, 3, 8, 9, 12, 14, (rng.next_u64() % 15) as usize][run as usize % 7];
@@ -464,7 +472,7 @@ fn established_only() -> Vec<(&'static str, Vec<u8>)> {
 /// (`refuse`) the packet is dropped whole and counted, and nothing of it is applied; with the frames a client sends
 /// in 0-RTT it is applied.
 fn resumed_run(out: &mut String, run: u32, name: &str, raw: &[u8], refuse: bool) {
-    let mut world = World::new(IdentityAlg::Ed25519);
+    let mut world = World::early(IdentityAlg::Ed25519);
     let mut tickets = first_session(&mut world);
     let ticket = tickets.take(&world.rp.id.node_id(), ALPN, T0).unwrap();
     let (mut sa, mut sb) = (Store::new(true), Store::new(false));
@@ -503,12 +511,13 @@ fn resumed_run(out: &mut String, run: u32, name: &str, raw: &[u8], refuse: bool)
     let mut side = Side {
         net: &mut net,
         client: false,
+        takes: true,
     };
     let first = side.snap();
     assert_eq!((first.ph, first.n, first.rx), (0, 0, 0));
     let _ = writeln!(
         out,
-        r#"{{"t":"txeb","run":{run},"op":"init","client":false,"cap":8,"v":{}}}"#,
+        r#"{{"t":"txeb","run":{run},"op":"init","takes":true,"cap":8,"v":{}}}"#,
         first.json()
     );
     // The Hello alone: counted, the early keys raised and the session established by the same Hello.
@@ -567,11 +576,12 @@ fn early_packets_match_the_models() {
         for run in 0..30u32 {
             buffer_run(&mut rng, &mut out, run);
         }
-        for run in 0..14u32 {
-            conn_run(&mut rng, &mut out, run, run % 2 == 1);
+        // A server that takes early data, a client, and a server that does not, each with every count of early packets.
+        for run in 0..21u32 {
+            conn_run(&mut rng, &mut out, run, run % 3 == 1, run % 3 == 0);
         }
         for (k, (name, raw)) in established_only().iter().enumerate() {
-            resumed_run(&mut out, 14 + k as u32, name, raw, true);
+            resumed_run(&mut out, 21 + k as u32, name, raw, true);
         }
         let client_frames = encoded(&[
             Frame::Ping,
@@ -582,7 +592,7 @@ fn early_packets_match_the_models() {
                 implicit_len: false,
             },
         ]);
-        resumed_run(&mut out, 19, "the frames a client sends", &client_frames, false);
+        resumed_run(&mut out, 26, "the frames a client sends", &client_frames, false);
         assert!(out.contains(r#""op":"hello""#) && out.contains(r#""out":"refused""#));
         assert!(out.contains(r#""op":"push""#) && out.contains(r#""ok":false"#));
         assert!(

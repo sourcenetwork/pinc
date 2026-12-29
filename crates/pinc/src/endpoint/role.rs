@@ -70,6 +70,7 @@ impl<S, D, A, C, Q, Pf> Builder<S, D, A, C, Q, Pf> {
             batch: self.batch,
             mtu: self.mtu,
             recv_buffer: self.recv_buffer,
+            early_data: self.early_data,
             local: self.local,
             carriers: self.carriers,
             hub: self.hub,

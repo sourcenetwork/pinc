@@ -195,6 +195,13 @@ impl TNode {
         Self::build(tag, addr, now, IdentityAlg::Ed25519, 1500, false, None, probe_window)
     }
 
+    /// A node that takes part in 0-RTT, as the dialing and as the accepting side.
+    pub fn with_early_data(tag: u8, addr: SocketAddr, now: u64) -> Self {
+        Self::build_cfg(tag, addr, now, (IdentityAlg::Ed25519, 1500, false, None, 0), |cfg| {
+            cfg.conn.early_data = true;
+        })
+    }
+
     /// A node whose endpoint owns its memory ([`Endpoint::new_owned`]): grown pools of `CHUNKS_PER_CONN` chunks and one
     /// spill arena of `spill_slots` slots, all made at setup or on a slot's first session.
     pub fn owned(tag: u8, addr: SocketAddr, now: u64, spill_slots: usize) -> Self {
@@ -646,6 +653,13 @@ impl CoreNet {
         let addr: SocketAddr = ([10, 0, 0, tag], 4433).into();
         self.nodes
             .push(TNode::with_probe_window(tag, addr, self.now, probe_window));
+        self.nodes.len() - 1
+    }
+
+    /// A node that takes part in 0-RTT ([`TNode::with_early_data`]).
+    pub fn add_with_early_data(&mut self, tag: u8) -> usize {
+        let addr: SocketAddr = ([10, 0, 0, tag], 4433).into();
+        self.nodes.push(TNode::with_early_data(tag, addr, self.now));
         self.nodes.len() - 1
     }
 

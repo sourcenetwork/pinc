@@ -2,8 +2,8 @@
 //!
 //! [`Endpoint::export_state`] writes the client tickets (the newest unexpired ones, as `pinc-security` exports them),
 //! the remembered handshake round trip of each peer, and which peers are known to cache this node's prekey. After a
-//! restart [`Endpoint::restore_state`] loads them back, so the first dial to a known peer resumes with 0-RTT data, waits
-//! the right first resend and may use the short Initial.
+//! restart [`Endpoint::restore_state`] loads them back, so the first dial to a known peer resumes (with 0-RTT data when
+//! the node opted in to it), waits the right first resend and may use the short Initial.
 //!
 //! The bytes hold pre-shared keys: they are secret. The host seals them with the key store before they reach a disk and
 //! zeroizes the buffer afterwards. Format, all integers big-endian: `version(1) tickets_len(4) tickets

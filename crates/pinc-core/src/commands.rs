@@ -627,7 +627,8 @@ ep_impl! {
         // (a thin node keeps its 60 s).
         if optimistic {
             conn.end_unanswered();
-            // A resumed dial carries its remembered credit; a fresh one may open streams before the peer's limits arrive.
+            // A resumed dial carries its remembered credit, or lets streams open by itself with early data off; a fresh
+            // one may open streams before the peer's limits arrive.
             if !resume {
                 conn.allow_early_streams();
             }

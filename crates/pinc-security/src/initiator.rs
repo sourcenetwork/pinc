@@ -17,11 +17,11 @@
 //!
 //! The full flow is: Initial (or the short Initial when the responder is known to cache the prekey), then Reply,
 //! a prekey decapsulation request, a signature request, and the Finish together with the established session.
-//! With a ticket the flow is: resume Hello (and the 0-RTT keys), then the resume Reply and the established session;
-//! if the responder rejects the ticket the machine starts a full handshake by itself, and so it does when the Hello
-//! stays unanswered: the third send is an Initial under the same destination id, the short one for a responder known
-//! to cache the prekey while the host allows it, else the full one. The machine then still accepts a late resume
-//! Reply, which completes the resumed session and abandons the full handshake.
+//! With a ticket the flow is: resume Hello (and the 0-RTT keys, when [`InitiatorParams::early_data`] is on), then the
+//! resume Reply and the established session; if the responder rejects the ticket the machine starts a full handshake by
+//! itself, and so it does when the Hello stays unanswered: the third send is an Initial under the same destination id,
+//! the short one for a responder known to cache the prekey while the host allows it, else the full one. The machine then
+//! still accepts a late resume Reply, which completes the resumed session and abandons the full handshake.
 //!
 //! A prekey reject (the responder does not hold the prekey the short Initial named) is answered with the full Initial
 //! once, at once, unless one was sent for a reject less than [`Initiator::set_reject_gap`] ago; the resends go on as
@@ -84,6 +84,10 @@ pub struct InitiatorParams<'a> {
     pub peer_has_prekey: bool,
     /// A ticket for this peer and ALPN to resume with, if one is held.
     pub ticket: Option<Ticket>,
+    /// Whether a resumption hands out the keys of a 0-RTT flight. Off, the machine never derives them and the host has
+    /// nothing to protect data with until the session is established. Data sent under them has the ticket's
+    /// secrecy only, and whoever records the flight can deliver it later.
+    pub early_data: bool,
     /// This side's credit record; the peer receives it authenticated.
     pub credit: CreditRecord,
 }
@@ -141,6 +145,7 @@ pub struct Initiator {
     credit: CreditRecord,
     peer_credit: CreditRecord,
     remembered: CreditRecord,
+    early_data: bool,
     dcid: ConnId,
     seed: Secret<32>,
     e: [u8; 32],
@@ -189,6 +194,7 @@ impl Initiator {
             credit: params.credit,
             peer_credit: CreditRecord::NONE,
             remembered: CreditRecord::NONE,
+            early_data: params.early_data,
             dcid: ConnId::default(),
             seed: Secret::new([0; 32]),
             e: [0; 32],
@@ -435,7 +441,7 @@ impl Initiator {
             .build(min_initial_len(form, self.peer.alg), |w| initial.write(w))
     }
 
-    /// Start a resumption with `ticket`: queue the Hello and the 0-RTT keys.
+    /// Start a resumption with `ticket`: queue the Hello and, when early data is on, the 0-RTT keys.
     fn begin_resume<P: Provider>(&mut self, env: &mut Env<'_, P>, ticket: &Ticket) -> Result<(), Failure> {
         self.fresh_ephemeral(env, false)?;
         let th = hello_transcript(&HelloFields {
@@ -465,7 +471,7 @@ impl Initiator {
         self.sends = 1;
         self.out.build(0, |w| hello.write(w))?;
         let ck_psk = psk_chain(&ticket.psk);
-        self.out.early = Some(EarlyKeys {
+        self.out.early = self.early_data.then(|| EarlyKeys {
             aead: ticket.aead,
             secret: early_secret(&ck_psk, &th_hello),
         });

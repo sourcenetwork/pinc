@@ -151,7 +151,7 @@ fn zero_rtt_respects_the_limits_the_ticket_remembered() {
         let mut sc = stream::Config::new(false);
         sc.initial_stream_window = 96 * 1024;
         sc.max_stream_window = 96 * 1024;
-        let mut w = World::new(IdentityAlg::Ed25519);
+        let mut w = World::early(IdentityAlg::Ed25519);
         w.cfg.credit = credit_for_streams(&sc);
         let (mut sa, mut sb) = (Store::new(true), Store::with_stream(CHUNKS, &sc));
         let mut tickets = {

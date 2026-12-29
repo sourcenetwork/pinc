@@ -529,7 +529,7 @@ fn life(out: &mut Out, seed: u64) {
 
 /// A full session that delivers tickets, then a resumption whose client sends stream data in 0-RTT packets.
 fn resume(out: &mut Out, seed: u64) {
-    let mut w = World::new(IdentityAlg::Ed25519);
+    let mut w = World::early(IdentityAlg::Ed25519);
     w.seed = seed as u8;
     let mut tickets = {
         let (mut sa, mut sb) = (Store::new(true), Store::new(false));

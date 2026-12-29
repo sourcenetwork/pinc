@@ -262,7 +262,8 @@ conn_impl! {
     }
 
     /// The peer's credit record, once the handshake gave it ([`CreditRecord::NONE`] before, or what a ticket
-    /// remembered): the stream window in 16 KiB units, the concurrent-stream limit and the datagram limit.
+    /// remembered when early data is on): the stream window in 16 KiB units, the concurrent-stream limit and the
+    /// datagram limit.
     pub const fn peer_credit(&self) -> &CreditRecord {
         &self.peer_credit
     }

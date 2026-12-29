@@ -124,6 +124,7 @@ fn answer<S: KeyStore>(identity: &RefCell<Identity<S>>, prekeys: &mut Prekeys, r
 }
 
 /// What a core is built from.
+#[allow(clippy::struct_excessive_bools, reason = "independent settings of the builder")]
 pub(crate) struct CoreConfig<S, A> {
     /// The node's identity.
     pub identity: Identity<S>,
@@ -141,6 +142,8 @@ pub(crate) struct CoreConfig<S, A> {
     pub mtu: u16,
     /// The receive buffer of the host's socket in bytes, as the system reports it; 0 when the host did not say.
     pub recv_buffer: usize,
+    /// Whether resumed sessions send and accept 0-RTT data.
+    pub early_data: bool,
     /// The local addresses datagrams are sent from and received on.
     pub locals: Vec<SocketAddr>,
     /// The relays, in the order the node numbers them.

@@ -235,7 +235,7 @@ fn a_forged_part_given_to_a_new_session_does_not_stop_the_real_dial() {
 fn an_answer_that_overtakes_the_resume_reply_waits_for_its_keys() {
     big_stack(|| {
         let mut net = CoreNet::new(10 * MS);
-        let (a, b) = (net.add(1), net.add(2));
+        let (a, b) = (net.add_with_early_data(1), net.add_with_early_data(2));
         let (sa, _) = net.connect_pair(a, b, ALPN_A, Role::Other);
         let deadline = net.now + 5 * SEC_NS;
         assert!(

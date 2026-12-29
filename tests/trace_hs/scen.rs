@@ -75,6 +75,21 @@ fn base(c: &mut Ctx) {
             assert!(sim.ests[&('I', is2)].resumed);
         });
     }
+    // resumptions between sides that opted in to early data or not: only a side that did gets early keys, and the
+    // sessions agree on every key whichever sides did
+    for (i, r) in [(false, false), (false, true), (true, false)] {
+        c.world(false, |sim| {
+            (sim.i_early, sim.r_early) = (i, r);
+            sim.setup_full(1);
+            let (is, first) = sim.start(1, 1, false, true);
+            let log = sim.drive(is, first, None, 1, 1);
+            assert_eq!(kinds(&log), vec![6, 7]);
+            let (ei, er) = (sim.ests[&('I', is)].clone(), sim.ests[&('R', 2)].clone());
+            agree(&ei, &er);
+            assert!(ei.resumed && er.resumed);
+            sim.accept(is, 2);
+        });
+    }
     // short Initial with a prekey hit: the cache was filled by an earlier handshake
     c.world(false, |sim| {
         sim.setup_full(1);

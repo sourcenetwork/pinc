@@ -247,8 +247,13 @@ conn_impl! {
             Header::Long { header, header_len } => match header.ty {
                 LongType::Handshake => self.on_handshake(env, stores, ctx, &header, header_len, pkt.bytes),
                 LongType::ZeroRtt => {
-                    // Reordered ahead of the Hello that brings its keys: keep it for when they arrive.
-                    if self.keys.early_recv.is_none() && !self.client && self.phase == Phase::Handshaking {
+                    // Reordered ahead of the Hello that brings its keys: keep it for when they arrive. A server that
+                    // takes no early data never has them.
+                    if self.cfg.early_data
+                        && self.keys.early_recv.is_none()
+                        && !self.client
+                        && self.phase == Phase::Handshaking
+                    {
                         return self.hold_early(pkt.bytes);
                     }
                     self.on_zero_rtt(env, ctx, pn_off, pkt.bytes)
