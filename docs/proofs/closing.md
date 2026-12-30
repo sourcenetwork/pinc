@@ -205,7 +205,10 @@ These items are still open; they are listed so nothing is hidden:
   role its carriers and what it keeps, each have a model with a trace check or a model-based test (rows under
   [Properties](properties.md)). Not proven yet: the files that no row or trace names (matched by name, so one may be
   covered under another row): of the relay role `relay/hub.rs`, `relay/run.rs`, `relay/peers.rs`,
-  `relay/carrier_fns.rs`, `relay/fx.rs`, `relay/limits.rs` and `relay/stats.rs`, the carrier and HTTP I/O
+  `relay/carrier_fns.rs`, `relay/fx.rs`, `relay/limits.rs`, `relay/stats.rs` and `relay/state/members.rs` (the
+  quota the access policy answers for a member's carrier and hub session, and its counters, read from `pinc-connect`:
+  unit tests only, as is the registration of each hub session in `relay/state/tunnel.rs`), the
+  carrier and HTTP I/O
   (`drive/carrier_io.rs`, `drive/http_io.rs`), `mem.rs`, `host.rs`, `maps.rs`, `body.rs` and `endpoint_topics.rs`; and
   `notifyall` ([#748](https://github.com/sourcenetwork/pinc/issues/748)); its async plumbing is assumed of the host
   ([#246](https://github.com/sourcenetwork/pinc/issues/246) (c)).

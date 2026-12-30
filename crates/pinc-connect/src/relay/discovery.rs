@@ -63,6 +63,7 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
                 let Some(member) = from_member else {
                     return Err(self.reject(sink, Reject::Unauthenticated, None));
                 };
+                self.charge_tunnel(now, member, packet.len(), sink)?;
                 if dst == self.cfg.me {
                     return Err(self.reject(sink, Reject::NoRoute, Some(*member)));
                 }

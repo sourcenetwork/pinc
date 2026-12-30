@@ -28,8 +28,8 @@ pub(crate) struct Client {
     pub(crate) id: SessionId,
     pub(crate) opened: u64,
     pub(crate) last_rx: u64,
-    window_start: u64,
-    window_bytes: u64,
+    /// The byte window and quota of the session, and its counters (`super::members`).
+    pub(crate) meter: super::members::Usage,
     pub(crate) tx: AliasTable,
     rx: AliasTable,
 }
@@ -73,12 +73,27 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
         self.clients.len()
     }
 
-    /// A carrier whose handshake authenticated `node` is open. Returns the session id to pass to later calls.
-    /// Anything the mailbox holds for the node is delivered on the new carrier.
+    /// A carrier whose handshake authenticated `node` is open, charged against the relay-wide quota
+    /// ([`super::Config::quota`]). Returns the session id to pass to later calls.
     ///
     /// # Errors
     /// [`Reject::SessionsFull`] if there is no room: the host closes the carrier.
     pub fn carrier_opened<S: Sink>(&mut self, now: u64, node: NodeId, sink: &mut S) -> Result<SessionId, Reject> {
+        self.carrier_opened_with(now, node, self.cfg.quota, sink)
+    }
+
+    /// A carrier whose handshake authenticated `node` is open, charged against `quota` ([`super::members`]). Returns
+    /// the session id to pass to later calls. Anything the mailbox holds for the node is delivered on the new carrier.
+    ///
+    /// # Errors
+    /// [`Reject::SessionsFull`] if there is no room: the host closes the carrier.
+    pub fn carrier_opened_with<S: Sink>(
+        &mut self,
+        now: u64,
+        node: NodeId,
+        quota: super::Quota,
+        sink: &mut S,
+    ) -> Result<SessionId, Reject> {
         let id = SessionId(self.next_session);
         if let Some(old) = self.clients.get(&node).map(|c| c.id) {
             sink.emit(Effect::Close {
@@ -91,8 +106,7 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
             id,
             opened: now,
             last_rx: now,
-            window_start: now,
-            window_bytes: 0,
+            meter: super::members::Usage::new(now, quota),
             tx: AliasTable::new(),
             rx: AliasTable::new(),
         };
@@ -146,22 +160,13 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
     }
 
     fn charge<S: Sink>(&mut self, now: u64, node: &NodeId, bytes: usize, sink: &mut S) -> Result<(), Reject> {
-        let quota = self.cfg.quota;
         let Some(c) = self.clients.get_mut(node) else {
             return Err(Reject::StaleSession);
         };
-        if now.saturating_sub(c.window_start) >= quota.window_ns {
-            c.window_start = now;
-            c.window_bytes = 0;
+        if c.meter.charge(now, bytes as u64) {
+            return Ok(());
         }
-        let next = c.window_bytes.saturating_add(bytes as u64);
-        if next > quota.bytes {
-            self.stats.quota_drops += 1;
-            sink.emit(Effect::Trace(Trace::QuotaExceeded { node: *node }));
-            return Err(Reject::Quota);
-        }
-        c.window_bytes = next;
-        Ok(())
+        Err(self.quota_refused(node, sink))
     }
 
     fn client_frame<S: Sink>(
@@ -329,10 +334,9 @@ impl<const C: usize, const R: usize, const MN: usize, const MB: usize> Relay<C, 
             return;
         }
         self.last_sweep = now;
-        let limit = self.cfg.quota.session_ns;
         let Self { clients, gone, .. } = self;
         clients.retain(|node, c| {
-            if now.saturating_sub(c.opened) < limit {
+            if now.saturating_sub(c.opened) < c.meter.quota_at(now).session_ns {
                 return true;
             }
             let _ = gone.insert(*node, now);
