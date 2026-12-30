@@ -130,23 +130,24 @@ impl<const N: usize> Recovery<N> {
         on_event: &mut F,
     ) {
         let mut i = self.ring.lower_bound(*range.start());
-        while let Some(slot) = self.ring.get_mut(i) {
+        while let Some(slot) = self.ring.get(i) {
             if slot.sent.pn > *range.end() {
                 break;
             }
+            let idx = i;
             i += 1;
             let sent = slot.sent;
-            let late = match slot.state {
+            let late = match slot.state() {
                 State::Done => continue,
                 State::InFlight => false,
                 State::Lost(_) if !scan.ghosts => continue,
                 State::Lost(at) if now.saturating_sub(at) > GHOST_RETENTION => {
-                    slot.state = State::Done;
+                    self.ring.set_state(idx, State::Done);
                     continue;
                 }
                 State::Lost(_) => true,
             };
-            slot.state = State::Done;
+            self.ring.set_state(idx, State::Done);
             self.note_overtaken(now, sent.pn, sent.time, sent.path);
             let size = u64::from(sent.size);
             if late {

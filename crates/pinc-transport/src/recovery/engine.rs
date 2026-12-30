@@ -643,16 +643,16 @@ impl<const N: usize> Recovery<N> {
         self.clock = self.clock.max(now);
         let mut s = Summary::default();
         let mut i = 0;
-        while let Some(slot) = self.ring.get_mut(i) {
+        while let Some(slot) = self.ring.get(i) {
             i += 1;
-            if slot.state != super::sent::State::InFlight || keep == Some(slot.sent.path) {
+            if slot.state() != super::sent::State::InFlight || keep == Some(slot.sent.path) {
                 continue;
             }
             if s.lost_packets as usize >= limit {
                 break;
             }
-            slot.state = super::sent::State::Lost(now);
             let sent = slot.sent;
+            self.ring.set_state(i - 1, super::sent::State::Lost(now));
             let size = u64::from(sent.size);
             s.lost_packets += 1;
             s.lost_bytes += size;

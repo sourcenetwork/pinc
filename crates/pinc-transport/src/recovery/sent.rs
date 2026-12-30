@@ -64,7 +64,19 @@ pub(crate) enum State {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Slot {
     pub(crate) sent: Sent,
-    pub(crate) state: State,
+    /// Changed only by the ring, so that its count of ghosts stays true.
+    state: State,
+}
+
+impl Slot {
+    /// The slot's state.
+    pub(crate) const fn state(&self) -> State {
+        self.state
+    }
+
+    const fn is_ghost(&self) -> bool {
+        matches!(self.state, State::Lost(_))
+    }
 }
 
 impl Blank for Slot {
@@ -101,6 +113,8 @@ pub struct SentRing<const N: usize> {
     /// The places the ring wraps at, at most `N`: it starts small and doubles when it is full, so the part of the table
     /// ever written follows the most packets that were in flight at once.
     cap: usize,
+    /// The slots declared lost and kept as ghosts, so that asking whether there is one reads no slot.
+    ghosts: usize,
 }
 
 impl<const N: usize> Default for SentRing<N> {
@@ -123,6 +137,7 @@ impl<const N: usize> SentRing<N> {
             len: 0,
             lead: 0,
             cap: FIRST_CAP.min(N),
+            ghosts: 0,
         }
     }
 
@@ -133,6 +148,7 @@ impl<const N: usize> SentRing<N> {
         self.len = 0;
         self.lead = 0;
         self.cap = FIRST_CAP.min(N);
+        self.ghosts = 0;
     }
 
     fn phys(&self, i: usize) -> usize {
@@ -159,12 +175,17 @@ impl<const N: usize> SentRing<N> {
         self.slots.get(self.phys(i))
     }
 
-    pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut Slot> {
+    /// Change the state of the slot at index `i`; the count of ghosts follows.
+    pub(crate) fn set_state(&mut self, i: usize, state: State) {
         if i >= self.len {
-            return None;
+            return;
         }
         let p = self.phys(i);
-        self.slots.get_mut(p)
+        if let Some(slot) = self.slots.get_mut(p) {
+            self.ghosts -= usize::from(slot.is_ghost());
+            slot.state = state;
+            self.ghosts += usize::from(slot.is_ghost());
+        }
     }
 
     /// The index of the first slot whose packet number is at least `pn`.
@@ -215,6 +236,7 @@ impl<const N: usize> SentRing<N> {
 
     fn pop_front(&mut self) {
         if self.len > 0 {
+            self.ghosts -= usize::from(self.get(0).is_some_and(Slot::is_ghost));
             self.head = if self.len == 1 { 0 } else { (self.head + 1) % self.cap };
             self.len -= 1;
             self.lead = self.lead.saturating_sub(1);
@@ -237,22 +259,19 @@ impl<const N: usize> SentRing<N> {
     }
 
     /// Whether any packet declared lost is still recognisable to a late acknowledgement.
-    pub(crate) fn has_ghost(&self) -> bool {
-        (0..self.len).any(|i| self.get(i).is_some_and(|s| matches!(s.state, State::Lost(_))))
+    pub(crate) const fn has_ghost(&self) -> bool {
+        self.ghosts > 0
     }
 
     /// Forget the oldest ghosts beyond [`MAX_GHOSTS`].
     pub(crate) fn limit_ghosts(&mut self) {
-        let ghosts = (0..self.len)
-            .filter(|&i| self.get(i).is_some_and(|s| matches!(s.state, State::Lost(_))))
-            .count();
-        let mut excess = ghosts.saturating_sub(MAX_GHOSTS);
+        let mut excess = self.ghosts.saturating_sub(MAX_GHOSTS);
         for i in 0..self.len {
             if excess == 0 {
                 break;
             }
-            if let Some(s) = self.get_mut(i).filter(|s| matches!(s.state, State::Lost(_))) {
-                s.state = State::Done;
+            if self.get(i).is_some_and(Slot::is_ghost) {
+                self.set_state(i, State::Done);
                 excess -= 1;
             }
         }
@@ -330,23 +349,27 @@ mod tests {
                 4 | 5 => {
                     // Settle a slot out of order, as a late or out-of-order acknowledgement does.
                     let i = (x >> 8) as usize % (r.len + 1);
-                    if let Some(s) = r.get_mut(i).filter(|s| s.state == State::InFlight) {
-                        s.state = if x & 0x100 == 0 { State::Done } else { State::Lost(step) };
+                    if r.get(i).is_some_and(|s| s.state == State::InFlight) {
+                        r.set_state(i, if x & 0x100 == 0 { State::Done } else { State::Lost(step) });
                     }
                 }
                 6 => r.trim(step + 10 * GHOST_RETENTION * u64::from(x & 1 == 0)),
                 _ => {
                     // Settle the whole front so that the ring drains now and then.
                     for i in 0..r.len.min(1 + (x >> 8) as usize % 40) {
-                        if let Some(s) = r.get_mut(i) {
-                            s.state = State::Done;
-                        }
+                        r.set_state(i, State::Done);
                     }
                 }
             }
             most = most.max(r.len);
             assert_eq!(r.first_in_flight(), naive(&r), "step {step}");
             assert!(r.lead <= r.len && r.len <= N && r.len <= r.cap);
+            let ghosts = (0..r.len).filter(|&i| r.get(i).is_some_and(Slot::is_ghost)).count();
+            assert_eq!((r.ghosts, r.has_ghost()), (ghosts, ghosts > 0), "step {step}");
+            if x % 64 == 0 {
+                r.limit_ghosts();
+                assert_eq!(r.ghosts, ghosts.min(MAX_GHOSTS), "step {step}");
+            }
             assert!(
                 (0..r.len).map(|i| r.get(i).map(|s| s.sent.pn)).is_sorted(),
                 "step {step}"

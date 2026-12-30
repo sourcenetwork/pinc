@@ -91,7 +91,7 @@ impl<const N: usize> Recovery<N> {
         let slots = (0..N)
             .map_while(|i| self.ring.get(i))
             .map(|s| {
-                let (state, lost_at) = match s.state {
+                let (state, lost_at) = match s.state() {
                     State::InFlight => (0, 0),
                     State::Lost(at) => (1, at),
                     State::Done => (2, 0),
