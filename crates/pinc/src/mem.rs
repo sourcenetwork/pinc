@@ -11,10 +11,12 @@
 //! # Memory
 //!
 //! The endpoint reserves room for every slot of its shape when it is built: the table of slots, one per session the
-//! shape holds, and the tables that look sessions up. The system commits that room only as it is written. A slot's own
+//! shape holds, and the tables that look sessions up. A system with demand paging commits that room only as it is
+//! written; one that commits what is reserved (a fixed heap) charges it when it is reserved. A slot's own
 //! memory is made when the slot is first taken, and kept for the sessions that follow in it: a stream table of
 //! [`STREAMS`] entries (an entry is a few KiB with a [`RING`] of 257 chunk entries, written when its stream is first
-//! used), the table of sent packets, the event queue, and a pool of up to [`Limits::pool_chunks`] chunks of 16 KiB. The
+//! used), the table of sent packets ([`SENT_PACKETS`] records, which the build may set), the event queue, and a pool
+//! of up to [`Limits::pool_chunks`] chunks of 16 KiB. The
 //! pool makes a chunk when the session first needs it and keeps it while the session is busy; when the session's last
 //! stream ends it frees its idle chunks, so a quiet session holds what it uses, on any allocator. A session that moved
 //! 64 KiB and went quiet holds about 96 KiB of the client's memory, and a client endpoint with no session about 620
@@ -47,7 +49,30 @@ pub const MAX_CONNECTIONS: usize = 65_536;
 pub const STREAMS: usize = 200;
 /// The chunk entries of one stream half.
 pub const RING: usize = 257;
-pub(crate) const FLIGHT: usize = pinc_transport::recovery::SENT_PACKETS;
+/// The packets in flight a session can track: the records of its table of sent packets. 8,192 unless the build sets
+/// `PINC_SENT_PACKETS` in the compiler's environment (at least 8), most simply in the `[env]` table of the
+/// application's `.cargo/config.toml`, as for the sizes of [`pinc_core::sizes`]. It is one choice for the whole binary.
+///
+/// What a smaller table costs and saves:
+///
+/// - A session moves at most this many datagrams a round trip, whatever the path could carry: 256 records of 1,452
+///   bytes are 372 KB a round trip, 2.5 MB/s at 150 ms and 18.6 MB/s at 20 ms. The sender waits for a record and
+///   drops none. A link needs about its rate times its round trip, in datagrams: 86 for 20 Mbit/s at 50 ms.
+/// - A record is 240 bytes ([`SENT_RECORD_BYTES`](pinc_transport::recovery::SENT_RECORD_BYTES)), and a session
+///   reserves them all when its slot is first taken: 1,966,080 bytes at 8,192 and 61,440 at 256. A system that
+///   commits memory only as it is written charges a session for the records it reached. One that commits what is
+///   reserved (a fixed heap, as on a microcontroller or under a microkernel) charges the whole table to the first
+///   session of every slot.
+///
+/// The default is the window of a 1 Gbit/s path of 95 ms, for a host that commits memory as it is written.
+pub const SENT_PACKETS: usize = pinc_core::sizes::parse(
+    option_env!("PINC_SENT_PACKETS"),
+    pinc_transport::recovery::SENT_PACKETS,
+    8,
+    "PINC_SENT_PACKETS is not a whole number of at most nine digits",
+    "PINC_SENT_PACKETS is below 8, the least a session works with",
+);
+pub(crate) const FLIGHT: usize = SENT_PACKETS;
 pub(crate) const PATHS: usize = 4;
 pub(crate) const PREKEYS: usize = 8;
 pub(crate) const TICKETS: usize = 64;

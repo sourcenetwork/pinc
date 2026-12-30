@@ -20,16 +20,18 @@
 //! A variable that is not set leaves its default. One that is not a whole number, or is below the least the endpoint
 //! works with, stops the build. A size is one choice for the whole binary: every endpoint in it has the same tables.
 //!
+//! The tables of a session (its streams, its sent packets) are parameters of [`Endpoint`](crate::Endpoint), chosen by
+//! whoever names its type. A crate that names it for applications reads its own choice the same way, with [`parse`]:
+//! the facade's table of sent packets is `PINC_SENT_PACKETS`.
+//!
 //! The sizes change no rule, only how much a node remembers at once and the largest datagram it takes in.
 
-/// The size the build set in `set`, or `default`; `not_a_number` and `too_small` are what stops the build.
-pub(crate) const fn parse(
-    set: Option<&str>,
-    default: usize,
-    least: usize,
-    not_a_number: &str,
-    too_small: &str,
-) -> usize {
+/// The size the build set in `set` (the `option_env!` of a variable), or `default`; `not_a_number` and `too_small` are
+/// what stops the build when the text is not a whole number of at most nine digits, or is below `least`.
+///
+/// # Panics
+/// In a constant, which stops the build, for a size that is not a number or is below `least`.
+pub const fn parse(set: Option<&str>, default: usize, least: usize, not_a_number: &str, too_small: &str) -> usize {
     let Some(text) = set else { return default };
     let mut digits = text.as_bytes();
     // Nine digits are below `u32::MAX`, which every table needs of its size.

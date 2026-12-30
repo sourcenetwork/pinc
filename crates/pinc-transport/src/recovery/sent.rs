@@ -16,11 +16,21 @@ use super::SECOND;
 use super::frame_ref::{FrameRef, FrameRefs};
 use crate::stream::lazy::{Blank, Lazy};
 
-/// The packets in flight a connection of the facade can track: 8,192 packets of 1,452 bytes are 11.9 MB, the window of
-/// a 1 Gbit/s path of 95 ms (a 150 ms path holds 200 Mbit/s). The window the congestion controller grants bounds the
-/// packets in flight first; this table is the ceiling behind it. With `alloc` the room is reserved and a record is
-/// written only as far as the ring reaches, so a connection that never has many packets in flight touches few.
+/// The packets in flight a connection of the facade can track unless its build sets fewer: 8,192 packets of 1,452
+/// bytes are 11.9 MB, the window of a 1 Gbit/s path of 95 ms (a 150 ms path holds 200 Mbit/s). The window the
+/// congestion controller grants bounds the packets in flight first; this table is the ceiling behind it. With `alloc`
+/// the room is reserved and a record is written only as far as the ring reaches, so a connection that never has many
+/// packets in flight touches few.
+///
+/// A table of `N` records lets `N` packets fly at once, so a connection moves at most `N` datagrams a round trip,
+/// and takes `N *` [`SENT_RECORD_BYTES`] bytes. A table smaller than the window slows the sender: it waits for a
+/// record and drops none.
 pub const SENT_PACKETS: usize = 8192;
+
+/// The bytes one record of the table of sent packets takes: a ring of `N` takes `N` times this, reserved with `alloc`
+/// and a plain array without it. 240 on every target the crates build for.
+pub const SENT_RECORD_BYTES: usize = core::mem::size_of::<Slot>();
+const _: () = assert!(SENT_RECORD_BYTES == 240);
 
 /// How long a packet declared lost stays recognisable to a late acknowledgement (2 s).
 pub(crate) const GHOST_RETENTION: u64 = 2 * SECOND;
@@ -112,7 +122,7 @@ impl<const N: usize> Default for SentRing<N> {
 impl<const N: usize> SentRing<N> {
     /// The bytes of the room reserved for the `N` packets, all of it written.
     #[cfg(feature = "alloc")]
-    pub(crate) const BYTES: usize = N * core::mem::size_of::<Slot>();
+    pub(crate) const BYTES: usize = N * SENT_RECORD_BYTES;
 
     /// An empty table.
     pub fn new() -> Self {
@@ -360,6 +370,16 @@ mod tests {
         run::<8>();
         run::<100>();
         run::<300>();
+    }
+
+    /// The size the docs and the facade state for a record. A change here changes what every connection reserves:
+    /// 8,192 records are 1,966,080 bytes.
+    #[test]
+    fn a_record_of_a_sent_packet_is_240_bytes() {
+        assert_eq!(SENT_RECORD_BYTES, 240);
+        assert_eq!(SENT_PACKETS * SENT_RECORD_BYTES, 1_966_080);
+        #[cfg(feature = "alloc")]
+        assert_eq!(SentRing::<16>::BYTES, 16 * 240);
     }
 
     #[test]

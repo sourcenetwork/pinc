@@ -19,11 +19,22 @@ use pinc_transport::stream;
 /// `streams` streams of `each` bytes at once from A on a clean path of `rtt_ms` round trip at `bps`, with the sizes of
 /// the facade and the limits `limits`; the virtual time until B has every byte.
 fn transfer(bps: u64, rtt_ms: u64, streams: usize, each: usize, limits: pinc::Limits) -> u64 {
+    transfer_with::<SENT_PACKETS>(bps, rtt_ms, streams, each, limits).0
+}
+
+/// [`transfer`] with a table of `F` sent packets at the sender; the sender's counters come back with the time.
+fn transfer_with<const F: usize>(
+    bps: u64,
+    rtt_ms: u64,
+    streams: usize,
+    each: usize,
+    limits: pinc::Limits,
+) -> (u64, pinc_transport::conn::Stats) {
     let mut w = World::new(IdentityAlg::Ed25519);
     w.cfg.send_window = limits.send_window;
     w.cfg.credit = CreditRecord::new(limits.stream_window, limits.streams, u16::MAX);
-    let mut sa = Store::<{ pinc::RING }, SENT_PACKETS>::sized(limits.pool_chunks, &stream::Config::new(true));
-    let mut sb = Store::<{ pinc::RING }, SENT_PACKETS>::sized(limits.pool_chunks, &stream::Config::new(false));
+    let mut sa = Store::<{ pinc::RING }, F>::sized(limits.pool_chunks, &stream::Config::new(true));
+    let mut sb = Store::<{ pinc::RING }, F>::sized(limits.pool_chunks, &stream::Config::new(false));
     let mut link = Params::new(rtt_ms * MS / 2);
     link.bps = bps;
     let mut net = setup(&mut w, &mut sa, &mut sb, Link::new(7, link));
@@ -54,7 +65,7 @@ fn transfer(bps: u64, rtt_ms: u64, streams: usize, each: usize, limits: pinc::Li
     for id in &ids {
         assert!(net.b.read[id] == data, "bytes differ on stream {id}");
     }
-    net.now - start
+    (net.now - start, net.a.conn.stats())
 }
 
 fn mib_s(total: usize, elapsed: u64) -> f64 {
@@ -119,5 +130,44 @@ fn the_default_pool_carries_every_stream_the_connection_opens() {
         // 32 streams of 1 MiB at once, each granted the window of 1.25 MiB: none is refused and all arrive.
         let elapsed = transfer(200_000_000, 150, 32, 1 << 20, pinc::Limits::default());
         assert!(elapsed < 4 * SEC, "32 MiB over 32 streams took {} ms", elapsed / MS);
+    });
+}
+
+/// A table of sent packets smaller than the window the path allows is the ceiling of the packets in flight: the sender
+/// waits for a record and drops none (#676). 16 and 8 records on a clean 150 ms path at 200 Mbit/s, where the
+/// congestion window alone lets over a thousand packets fly. A round trip moves at most one table of datagrams, so 2 MiB
+/// take at least `2 MiB / (records * 1452 bytes)` round trips, and little more: nothing was lost, nothing timed out.
+#[test]
+fn a_table_of_sent_packets_smaller_than_the_window_slows_the_sender_and_loses_nothing() {
+    fn held<const RECORDS: usize>(total: usize) -> u64 {
+        let (elapsed, stats) = transfer_with::<RECORDS>(200_000_000, 150, 1, total, pinc::Limits::default());
+        assert_eq!(
+            (stats.packets_lost, stats.ptos, stats.handshake_retransmits),
+            (0, 0, 0),
+            "{RECORDS} records: {stats:?}"
+        );
+        let table = RECORDS as u64 * u64::from(stats.mtu);
+        assert!(
+            stats.cwnd >= 8 * table,
+            "{RECORDS} records: the window ({}) was the bound",
+            stats.cwnd
+        );
+        let least = total as u64 / table * 150 * MS;
+        assert!(
+            elapsed >= least && elapsed * 4 <= least * 5,
+            "{RECORDS} records: 2 MiB took {} ms, a table a round trip is {} ms",
+            elapsed / MS,
+            least / MS
+        );
+        elapsed
+    }
+    big_stack(|| {
+        let total = 2usize << 20;
+        let (sixteen, eight) = (held::<16>(total), held::<8>(total));
+        let (whole, _) = transfer_with::<SENT_PACKETS>(200_000_000, 150, 1, total, pinc::Limits::default());
+        assert!(
+            eight > sixteen && sixteen > 8 * whole,
+            "8: {eight}, 16: {sixteen}, 8192: {whole}"
+        );
     });
 }
